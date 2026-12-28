@@ -680,6 +680,7 @@
           "exact_ip": "IP(全等)",
           "exact_url": "URL(全等)",
           "fuzzy_domain": "域名(模糊)",
+          "domain_suffix": "子域名（精确后缀）",
           "fuzzy_ip": "IP(模糊)",
           "fuzzy_url": "URL(模糊)",
           "cidr": "CIDR 网段"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP(全等)",
       "exact_url": "URL(全等)",
       "fuzzy_domain": "域名(模糊)",
+      "domain_suffix": "子域名（精确后缀）",
       "fuzzy_ip": "IP(模糊)",
       "fuzzy_url": "URL(模糊)",
       "cidr": "CIDR 网段"

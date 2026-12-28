@@ -680,6 +680,7 @@
           "exact_ip": "IP (exact match)",
           "exact_url": "URL (exact match)",
           "fuzzy_domain": "Domain (partial match)",
+          "domain_suffix": "Subdomains (exact suffix)",
           "fuzzy_ip": "IP (partial match)",
           "fuzzy_url": "URL (partial match)",
           "cidr": "CIDR range"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP (exact match)",
       "exact_url": "URL (exact match)",
       "fuzzy_domain": "Domain (partial match)",
+      "domain_suffix": "Subdomains (exact suffix)",
       "fuzzy_ip": "IP (partial match)",
       "fuzzy_url": "URL (partial match)",
       "cidr": "CIDR range"

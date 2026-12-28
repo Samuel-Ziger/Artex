@@ -22,6 +22,8 @@ func AssetInterceptKindLabel(kind string) string {
 		return "URL(全等)"
 	case "fuzzy_domain":
 		return "域名(模糊)"
+	case "domain_suffix":
+		return "Subdomínios (sufixo exato)"
 	case "fuzzy_ip":
 		return "IP(模糊)"
 	case "fuzzy_url":
@@ -70,6 +72,17 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 		lp := strings.ToLower(p)
 		for _, d := range domains {
 			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+				return d, true
+			}
+		}
+	case "domain_suffix":
+		base := strings.ToLower(strings.TrimPrefix(p, "."))
+		if !strings.Contains(base, ".") {
+			return "", false
+		}
+		suffix := "." + base
+		for _, d := range domains {
+			if strings.HasSuffix(strings.ToLower(strings.TrimSpace(d)), suffix) {
 				return d, true
 			}
 		}
@@ -123,7 +136,6 @@ func (a *Asset) interceptCandidates() (domains, ips, urls []string) {
 		}
 	}
 	add(&domains, a.Domain)
-	add(&domains, a.RootDomain)
 	for _, d := range a.BoundDomains {
 		add(&domains, d)
 	}

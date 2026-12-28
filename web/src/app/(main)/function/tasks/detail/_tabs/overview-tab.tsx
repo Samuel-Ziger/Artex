@@ -1043,6 +1043,7 @@ const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; placeholder: string }
   { value: "exact_ip", placeholder: "203.0.113.10" },
   { value: "exact_url", placeholder: "https://example.com/login" },
   { value: "fuzzy_domain", placeholder: ".gov.cn" },
+  { value: "domain_suffix", placeholder: "example.com" },
   { value: "fuzzy_ip", placeholder: "203.0.113." },
   { value: "fuzzy_url", placeholder: "/admin" },
   { value: "cidr", placeholder: "192.168.0.0/16" },

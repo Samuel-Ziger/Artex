@@ -680,6 +680,7 @@
           "exact_ip": "IP (correspondência exata)",
           "exact_url": "URL (correspondência exata)",
           "fuzzy_domain": "Domínio (correspondência parcial)",
+          "domain_suffix": "Subdomínios (sufixo exato)",
           "fuzzy_ip": "IP (correspondência parcial)",
           "fuzzy_url": "URL (correspondência parcial)",
           "cidr": "Intervalo CIDR"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP (correspondência exata)",
       "exact_url": "URL (correspondência exata)",
       "fuzzy_domain": "Domínio (correspondência parcial)",
+      "domain_suffix": "Subdomínios (sufixo exato)",
       "fuzzy_ip": "IP (correspondência parcial)",
       "fuzzy_url": "URL (correspondência parcial)",
       "cidr": "Faixa CIDR"
@@ -2716,7 +2718,7 @@
       "nameLabel": "Nome (opcional)",
       "namePlaceholder": "Escolha um nome fácil de reconhecer. Ex.: teste de intrusão no site da Acme",
       "categoryLabel": "Categoria da tarefa",
-      "categoryHint": "Opcional; só é possível definir uma categoria. Ela é usada para filtrar e arquivar a lista de tarefas e não afeta a execução do Agent.",
+      "categoryHint": "Bug Bounty e Pentest preenchem automaticamente a descrição e o objetivo. Você pode editar os textos antes de criar a tarefa.",
       "descLabel": "Descrição",
       "descPlaceholder": "Alvo e contexto do teste. Ex.: testar o site example.com",
       "uploadButton": "Enviar arquivos",
@@ -2729,7 +2731,7 @@
       "companyLabel": "Escopo de ativos da empresa vinculada",
       "companyHint": "Ao criar a tarefa, os ativos atualmente pertencentes à empresa selecionada são adicionados a \"Ativos de teste\", e os domínios, IPs, CIDRs, ICP e palavras-chave da empresa são fornecidos ao Agent como contexto de escopo. Isso não gera intenções automaticamente nem substitui o objetivo da execução.",
       "interceptLabel": "Regras de bloqueio/liberação de ativos por tarefa (opcional)",
-      "interceptHint": "Aplica-se somente a esta tarefa e não é adicionada às regras globais. A avaliação segue esta ordem: primeiro, os ativos são verificados em relação às regras de \"bloqueio\" (incluindo as globais); se uma regra corresponder, o teste é proibido. Se nenhuma corresponder e esta tarefa tiver regras de \"liberação\" definidas, o ativo deverá corresponder a uma delas para ser aprovado; caso contrário, o teste também não será permitido. Se nenhuma regra de liberação estiver definida, nenhuma lista de permissões será aplicada.",
+      "interceptHint": "Aplica-se somente a esta tarefa. Bloqueios prevalecem sobre liberações. Se você preencheu Alvos autorizados, coloque todas as permissões naquela lista; liberações manuais adicionais serão recusadas para não ampliar o escopo.",
       "llmLabel": "Cadeia de perfis de LLM",
       "llmHint": "Em caso de falha, segue a ordem da lista. A primeira entrada é o perfil atual, e a mudança para o próximo só ocorre quando a cota se esgota.",
       "advanced": "Configurações avançadas",

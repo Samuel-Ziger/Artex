@@ -158,6 +158,7 @@ type TaskCreateOptions struct {
 	CompletionMode  string // automatic | manual; manual keeps exploratory tasks open
 	// InterceptRules 是任务级资产拦截规则,创建时随任务在同一事务内写入 task_intercept_rules。
 	InterceptRules []TaskInterceptRuleInput
+	InitialScopes  []TaskScope
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -249,6 +250,9 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
+		return nil, err
+	}
+	if err := insertTaskInitialScopes(d, tx, t.ID, opts.InitialScopes); err != nil {
 		return nil, err
 	}
 	if len(opts.LLMProfileIDs) == 0 {

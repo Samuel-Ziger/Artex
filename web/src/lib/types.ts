@@ -1341,6 +1341,7 @@ export type AssetInterceptKind =
   | "exact_ip"
   | "exact_url"
   | "fuzzy_domain"
+  | "domain_suffix"
   | "fuzzy_ip"
   | "fuzzy_url"
   | "cidr";

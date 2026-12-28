@@ -680,6 +680,7 @@
           "exact_ip": "IP(완전 일치)",
           "exact_url": "URL(완전 일치)",
           "fuzzy_domain": "도메인(부분 일치)",
+          "domain_suffix": "하위 도메인 (정확한 접미사)",
           "fuzzy_ip": "IP(부분 일치)",
           "fuzzy_url": "URL(부분 일치)",
           "cidr": "CIDR 대역"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP(완전 일치)",
       "exact_url": "URL(완전 일치)",
       "fuzzy_domain": "도메인(부분 일치)",
+      "domain_suffix": "하위 도메인 (정확한 접미사)",
       "fuzzy_ip": "IP(부분 일치)",
       "fuzzy_url": "URL(부분 일치)",
       "cidr": "CIDR 대역"

@@ -273,6 +273,9 @@ export const api = {
     categoryId?: number;
     description: string;
     goal: string;
+    scopeTargets?: string[];
+    excludedTargets?: string[];
+    scopeRestrictions?: string;
     llmProfileIds?: number[];
     sourceTaskIds?: string[];
     companyIds?: number[];
@@ -288,6 +291,9 @@ export const api = {
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      scope_targets: input.scopeTargets ?? [],
+      excluded_targets: input.excludedTargets ?? [],
+      scope_restrictions: input.scopeRestrictions ?? "",
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],

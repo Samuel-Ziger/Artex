@@ -30,6 +30,7 @@ const KIND_OPTIONS: { value: AssetInterceptKind; group: KindGroup; placeholder: 
   { value: "exact_ip", group: "exact", placeholder: "203.0.113.10" },
   { value: "exact_url", group: "exact", placeholder: "https://example.gov.cn/login" },
   { value: "fuzzy_domain", group: "fuzzy", placeholder: ".gov.cn" },
+  { value: "domain_suffix", group: "fuzzy", placeholder: "example.com" },
   { value: "fuzzy_ip", group: "fuzzy", placeholder: "203.0.113." },
   { value: "fuzzy_url", group: "fuzzy", placeholder: "/admin" },
   { value: "cidr", group: "cidr", placeholder: "192.168.0.0/16" },

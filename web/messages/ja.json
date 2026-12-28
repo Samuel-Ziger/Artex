@@ -680,6 +680,7 @@
           "exact_ip": "IP（完全一致）",
           "exact_url": "URL（完全一致）",
           "fuzzy_domain": "ドメイン（部分一致）",
+          "domain_suffix": "サブドメイン（完全な接尾辞）",
           "fuzzy_ip": "IP（部分一致）",
           "fuzzy_url": "URL（部分一致）",
           "cidr": "CIDR 帯域"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP(完全一致)",
       "exact_url": "URL(完全一致)",
       "fuzzy_domain": "ドメイン(部分一致)",
+      "domain_suffix": "サブドメイン（完全な接尾辞）",
       "fuzzy_ip": "IP(部分一致)",
       "fuzzy_url": "URL(部分一致)",
       "cidr": "CIDR 範囲"

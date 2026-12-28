@@ -680,6 +680,7 @@
           "exact_ip": "IP (coincidencia exacta)",
           "exact_url": "URL (coincidencia exacta)",
           "fuzzy_domain": "Dominio (coincidencia parcial)",
+          "domain_suffix": "Subdominios (sufijo exacto)",
           "fuzzy_ip": "IP (coincidencia parcial)",
           "fuzzy_url": "URL (coincidencia parcial)",
           "cidr": "Rango CIDR"
@@ -1622,6 +1623,7 @@
       "exact_ip": "IP (coincidencia exacta)",
       "exact_url": "URL (coincidencia exacta)",
       "fuzzy_domain": "Dominio (coincidencia parcial)",
+      "domain_suffix": "Subdominios (sufijo exacto)",
       "fuzzy_ip": "IP (coincidencia parcial)",
       "fuzzy_url": "URL (coincidencia parcial)",
       "cidr": "Rango CIDR"

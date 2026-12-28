@@ -155,6 +155,12 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 	switch req.Kind {
 	case "exact_domain", "exact_url", "fuzzy_domain", "fuzzy_ip", "fuzzy_url":
 		// free-form, no format check
+	case "domain_suffix":
+		parsed, err := db.ParseScopeLine(req.Pattern)
+		if err != nil || parsed.Kind != "domain" || strings.ContainsAny(req.Pattern, "/*:") {
+			return errors.New("Informe um domínio válido para o sufixo de subdomínios")
+		}
+		req.Pattern = parsed.Domain
 	case "exact_ip":
 		if net.ParseIP(req.Pattern) == nil {
 			return fmt.Errorf(trMsg(errAssetInterceptInvalidExactIPFmt), req.Pattern)

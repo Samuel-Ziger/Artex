@@ -1668,6 +1668,9 @@ type createTaskReq struct {
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
+	ScopeTargets         []string `json:"scope_targets,omitempty"`
+	ExcludedTargets      []string `json:"excluded_targets,omitempty"`
+	ScopeRestrictions    string   `json:"scope_restrictions,omitempty"`
 	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
 	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
@@ -1682,13 +1685,56 @@ type createTaskReq struct {
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
-		req.Description = "未命名任务"
+		req.Description = "Tarefa sem descrição"
+	}
+	engagementScope, err := db.PrepareEngagementScope(req.ScopeTargets, req.ExcludedTargets)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.CategoryID != nil && len(engagementScope.In) == 0 {
+		category, categoryErr := s.m.pg.GetTaskCategory(*req.CategoryID)
+		if categoryErr != nil {
+			writeErr(w, 500, categoryErr.Error())
+			return
+		}
+		if category != nil {
+			key := strings.ToLower(strings.ReplaceAll(category.Name, " ", ""))
+			if key == "bugbounty" || key == "pentest" || key == "pentesr" {
+				writeErr(w, 400, "Informe pelo menos um alvo autorizado para esta categoria")
+				return
+			}
+		}
+	}
+	if len(req.ScopeRestrictions) > 4000 {
+		writeErr(w, 400, "As restrições do programa devem ter no máximo 4000 caracteres")
+		return
+	}
+	if len(engagementScope.In) > 0 || len(engagementScope.Out) > 0 || strings.TrimSpace(req.ScopeRestrictions) != "" {
+		var brief strings.Builder
+		brief.WriteString(strings.TrimSpace(req.Description))
+		brief.WriteString("\n\nESCOPO DESTA TAREFA (definido pelo operador; prevalece sobre sugestões de agentes):")
+		if len(engagementScope.In) > 0 {
+			brief.WriteString("\nAlvos autorizados:\n- ")
+			brief.WriteString(strings.Join(engagementScope.In, "\n- "))
+		}
+		if len(engagementScope.Out) > 0 {
+			brief.WriteString("\nAlvos fora de escopo:\n- ")
+			brief.WriteString(strings.Join(engagementScope.Out, "\n- "))
+		}
+		if restrictions := strings.TrimSpace(req.ScopeRestrictions); restrictions != "" {
+			brief.WriteString("\nRestrições e regras do programa:\n")
+			brief.WriteString(restrictions)
+		}
+		brief.WriteString("\nNunca teste alvos excluídos; as regras de bloqueio prevalecem sobre as de liberação.")
+		req.Description = brief.String()
 	}
 	if len(req.LLMProfileIDs) == 0 && req.LLMProfileID != nil {
 		req.LLMProfileIDs = []int64{*req.LLMProfileID}
@@ -1730,6 +1776,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errCreateTaskInterceptRules+err.Error())
 		return
 	}
+	if len(engagementScope.In) > 0 {
+		for _, rule := range interceptRules {
+			if rule.Action == "allow" && rule.Enabled {
+				writeErr(w, 400, "Com alvos autorizados definidos, registre todas as liberações na lista de alvos; regras manuais de liberação podem ampliar o escopo")
+				return
+			}
+		}
+	}
+	interceptRules = append(interceptRules, engagementScope.Rules...)
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -1737,6 +1792,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageEnabled: req.CoverageEnabled,
 		CompletionMode:  req.CompletionMode,
 		InterceptRules:  interceptRules,
+		InitialScopes:   engagementScope.Scopes,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

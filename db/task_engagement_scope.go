@@ -1,0 +1,153 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"net"
+	"strings"
+)
+
+const MaxEngagementTargets = 100
+
+// EngagementScope is validated before task creation and committed with the task.
+// Each target also becomes an allow rule; excluded targets become block rules.
+type EngagementScope struct {
+	Scopes []TaskScope
+	Rules  []TaskInterceptRuleInput
+	In     []string
+	Out    []string
+}
+
+func PrepareEngagementScope(targets, excluded []string) (EngagementScope, error) {
+	var result EngagementScope
+	if len(targets) > MaxEngagementTargets || len(excluded) > MaxEngagementTargets {
+		return result, fmt.Errorf("use no máximo %d alvos em cada lista", MaxEngagementTargets)
+	}
+	seen := map[string]bool{}
+	totalBytes := 0
+	for _, group := range []struct {
+		lines  []string
+		action string
+		label  string
+	}{{targets, "allow", "alvo"}, {excluded, "block", "exclusão"}} {
+		for _, line := range group.lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if len(line) > 2048 {
+				return result, fmt.Errorf("%s muito longo", group.label)
+			}
+			totalBytes += len(line)
+			if totalBytes > 32768 {
+				return result, fmt.Errorf("as listas de escopo devem ter no máximo 32 KiB no total")
+			}
+			scope, rule, normalized, err := parseEngagementTarget(line)
+			if err != nil {
+				return result, fmt.Errorf("%s %q inválido: %w", group.label, line, err)
+			}
+			key := group.action + ":" + rule.Kind + ":" + rule.Pattern
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			rule.Action = group.action
+			rule.Note = "Definido no escopo da tarefa"
+			result.Rules = append(result.Rules, rule)
+			if group.action == "allow" {
+				scope.Source = "manual"
+				scope.Reason = "Alvo informado na criação da tarefa"
+				result.Scopes = append(result.Scopes, scope)
+				result.In = append(result.In, normalized)
+			} else {
+				result.Out = append(result.Out, normalized)
+			}
+		}
+	}
+	return result, nil
+}
+
+func parseEngagementTarget(raw string) (TaskScope, TaskInterceptRuleInput, string, error) {
+	var scope TaskScope
+	rule := TaskInterceptRuleInput{Enabled: true}
+	wildcard := strings.HasPrefix(raw, "*.")
+	value := raw
+	if wildcard {
+		value = strings.TrimPrefix(raw, "*.")
+	}
+	parsed, err := ParseScopeLine(value)
+	if err != nil {
+		return scope, rule, "", err
+	}
+	if wildcard && parsed.Kind != "domain" {
+		return scope, rule, "", fmt.Errorf("curinga permitido apenas em domínios")
+	}
+	switch parsed.Kind {
+	case "domain":
+		host, err := scopeHostname(value)
+		if err != nil {
+			return scope, rule, "", err
+		}
+		root, isApex := RootDomain(host)
+		if wildcard {
+			scope.Kind, scope.Domain = "root_domain", root
+			rule.Kind, rule.Pattern = "domain_suffix", host
+			return scope, rule, "*." + host, nil
+		}
+		if isApex {
+			scope.Kind = "root_domain"
+		} else {
+			scope.Kind = "subdomain"
+		}
+		scope.Domain = host
+		rule.Kind, rule.Pattern = "exact_domain", host
+		return scope, rule, host, nil
+	case "ip":
+		scope.Kind, scope.Net = "ip", parsed.Net
+		ip, _, _ := net.ParseCIDR(parsed.Net)
+		rule.Kind, rule.Pattern = "exact_ip", ip.String()
+		return scope, rule, ip.String(), nil
+	case "cidr":
+		scope.Kind, scope.Net = "cidr", parsed.Net
+		rule.Kind, rule.Pattern = "cidr", parsed.Net
+		return scope, rule, parsed.Net, nil
+	default:
+		return scope, rule, "", fmt.Errorf("use domínio, URL, IP ou CIDR")
+	}
+}
+
+func insertTaskInitialScopes(d *DB, tx *sql.Tx, taskID int64, scopes []TaskScope) error {
+	if len(scopes) == 0 {
+		return nil
+	}
+	if err := lockCompanyScopeMutation(tx); err != nil {
+		return err
+	}
+	store := &AssetStore{db: d, company: d.Companies(), tx: tx}
+	for _, scope := range scopes {
+		scope.TaskID = taskID
+		if err := store.upsertTaskScope(scope); err != nil {
+			return err
+		}
+		var assetID int64
+		var err error
+		switch scope.Kind {
+		case "root_domain":
+			assetID, err = store.UpsertRootDomain(UpsertRootDomainReq{Domain: scope.Domain, TaskID: taskID})
+		case "subdomain":
+			assetID, err = store.UpsertSubdomain(UpsertSubdomainReq{Domain: scope.Domain, TaskID: taskID})
+		case "ip":
+			ip, _, _ := net.ParseCIDR(scope.Net)
+			assetID, err = store.UpsertIP(UpsertIPReq{IP: ip.String(), TaskID: taskID})
+		}
+		if err != nil {
+			return err
+		}
+		if assetID > 0 {
+			if err := store.SetTaskAssetSource(taskID, assetID, "manual", scope.Reason, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

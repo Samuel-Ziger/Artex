@@ -120,6 +120,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApiError, api } from "@/lib/api";
+import { taskCategoryPreset } from "@/lib/task-category-presets";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -3151,6 +3152,10 @@ function CreateTaskSheet({
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
+  const [scopeTargetsText, setScopeTargetsText] = React.useState("");
+  const [excludedTargetsText, setExcludedTargetsText] = React.useState("");
+  const [scopeRestrictions, setScopeRestrictions] = React.useState("");
+  const lastCategoryPresetRef = React.useRef<{ description: string; goal: string } | null>(null);
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -3170,6 +3175,20 @@ function CreateTaskSheet({
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
+
+  const categoryPreset = taskCategoryPreset(categories.find((category) => category.id === categoryID)?.name);
+  React.useEffect(() => {
+    if (!categoryPreset) return;
+    setDescription((current) =>
+      !current.trim() || current === lastCategoryPresetRef.current?.description ? categoryPreset.description : current,
+    );
+    setGoal((current) =>
+      !current.trim() || current === lastCategoryPresetRef.current?.goal ? categoryPreset.goal : current,
+    );
+    setSelectedTemplateID(null);
+    setCompletionMode("manual");
+    lastCategoryPresetRef.current = categoryPreset;
+  }, [categoryPreset]);
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3214,6 +3233,12 @@ function CreateTaskSheet({
       toast.error(t("create.validateSourceLimit", { max: MAX_SOURCE_TASKS }));
       return;
     }
+    const scopeTargets = scopeTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const excludedTargets = excludedTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (categoryPreset && scopeTargets.length === 0) {
+      toast.error("Informe pelo menos um alvo autorizado para esta categoria");
+      return;
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3223,6 +3248,9 @@ function CreateTaskSheet({
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
+        scopeTargets,
+        excludedTargets,
+        scopeRestrictions: scopeRestrictions.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
@@ -3240,6 +3268,10 @@ function CreateTaskSheet({
       setCategoryID(undefined);
       setDescription("");
       setGoal("");
+      setScopeTargetsText("");
+      setExcludedTargetsText("");
+      setScopeRestrictions("");
+      lastCategoryPresetRef.current = null;
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
@@ -3290,6 +3322,7 @@ function CreateTaskSheet({
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={setSelectedTemplateID}
               onApply={(template) => {
+                lastCategoryPresetRef.current = null;
                 setDescription(template.description);
                 setGoal(template.goal);
                 setCategoryID(template.category_id ?? undefined);
@@ -3317,7 +3350,56 @@ function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>{t("create.categoryHint")}</FieldDescription>
+              {categoryPreset && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-fit"
+                  onClick={() => {
+                    setDescription(categoryPreset.description);
+                    setGoal(categoryPreset.goal);
+                    setCompletionMode("manual");
+                    setSelectedTemplateID(null);
+                    lastCategoryPresetRef.current = categoryPreset;
+                  }}
+                >
+                  Restaurar descrição e objetivo da categoria
+                </Button>
+              )}
             </Field>
+            <div className="grid gap-2">
+              <Label htmlFor="scope-targets">Alvos autorizados{categoryPreset ? " (obrigatório)" : " (opcional)"}</Label>
+              <Textarea
+                id="scope-targets"
+                className="min-h-28 font-mono text-sm"
+                placeholder={"example.com\n*.example.com\napi.example.com\n192.0.2.10\n198.51.100.0/24"}
+                value={scopeTargetsText}
+                onChange={(e) => setScopeTargetsText(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">Um alvo por linha: domínio exato, *.domínio, IP, CIDR ou URL. URLs são tratadas pelo host. Os alvos entram no escopo e nas regras de liberação da tarefa.</p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="excluded-targets">Alvos fora de escopo</Label>
+              <Textarea
+                id="excluded-targets"
+                className="min-h-24 font-mono text-sm"
+                placeholder={"admin.example.com\n*.terceiros.example.com\n192.0.2.20"}
+                value={excludedTargetsText}
+                onChange={(e) => setExcludedTargetsText(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">Um alvo por linha. As exclusões viram regras de bloqueio e prevalecem sobre os alvos autorizados.</p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="scope-restrictions">Regras e restrições do programa</Label>
+              <Textarea
+                id="scope-restrictions"
+                className="min-h-20"
+                placeholder="Ex.: limite de requisições, horários, técnicas proibidas, contas de teste e contatos autorizados"
+                value={scopeRestrictions}
+                onChange={(e) => setScopeRestrictions(e.target.value)}
+              />
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="description">{t("create.descLabel")}</Label>
               <Textarea
