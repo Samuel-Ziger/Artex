@@ -84,6 +84,47 @@ func (d *DB) ListTaskSpecialistDispatches(taskID int64) ([]TaskSpecialistDispatc
 	return out, nil
 }
 
+// RequireIndependentSpecialistValidation blocks reporting a specialist's
+// confirmed hypothesis from the same intent or its graph descendants until a
+// second agent has independently confirmed that exact source dispatch.
+func (d *DB) RequireIndependentSpecialistValidation(taskID, intentID int64) error {
+	if taskID <= 0 || intentID <= 0 {
+		return nil
+	}
+	var sourceID int64
+	err := d.QueryRow(`WITH RECURSIVE upstream(id) AS (
+  SELECT $2::bigint
+  UNION
+  SELECT e.src_id FROM exploration_edges e JOIN upstream u ON u.id=e.dst_id
+  JOIN tasks t ON t.exploration_id=e.exploration_id AND t.id=$1
+  WHERE e.rel='derived_from'
+), source AS (
+  SELECT d.id,r.node_id FROM task_specialist_dispatches d
+  JOIN task_specialist_results r ON r.dispatch_id=d.id
+  JOIN tasks t ON t.id=d.task_id
+  WHERE d.task_id=$1 AND d.agent_key<>'validador_independente'
+    AND r.result->>'status'='confirmado'
+    AND (d.intent_id IN (SELECT id FROM upstream)
+      OR r.node_id IN (SELECT id FROM upstream)
+      OR EXISTS (SELECT 1 FROM exploration_edges e WHERE e.exploration_id=t.exploration_id
+        AND e.src_id IN (SELECT id FROM upstream) AND e.dst_id=r.node_id AND e.rel='derived_from'))
+)
+SELECT s.id FROM source s WHERE NOT EXISTS (
+  SELECT 1 FROM task_specialist_results vr
+  JOIN task_specialist_dispatches vd ON vd.id=vr.dispatch_id
+  WHERE vd.task_id=$1 AND vd.agent_key='validador_independente'
+    AND vr.result->>'status'='confirmado'
+    AND vr.result->'details'->>'source_dispatch_id'=s.id::text
+) LIMIT 1`, taskID, intentID).Scan(&sourceID)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("o resultado do especialista #%d aguarda reprodução independente antes de report_finding", sourceID)
+}
+
 func (d *DB) StartTaskSpecialistDispatch(id, conversationID int64) error {
 	r, err := d.Exec(`UPDATE task_specialist_dispatches SET status='running',conversation_id=$2,attempts=attempts+1,started_at=now(),updated_at=now(),error='',failure_kind='' WHERE id=$1 AND status='pending'`, id, conversationID)
 	if err != nil {
@@ -125,6 +166,13 @@ func (d *DB) FailTaskSpecialistDispatch(id int64, kind, reason string) error {
 func (d *DB) RecoverTaskSpecialistDispatches() error {
 	_, err := d.Exec(`UPDATE task_specialist_dispatches SET status='failed',failure_kind='interrupted',error='execução interrompida pelo reinício do ARTEX',finished_at=now(),updated_at=now() WHERE status IN ('pending','running')`)
 	return err
+}
+
+func (s *ExplorationStore) RequireIndependentSpecialistValidation(taskID, intentID int64) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.RequireIndependentSpecialistValidation(taskID, intentID)
 }
 
 func taskSpecialistHash(parts ...string) string {
