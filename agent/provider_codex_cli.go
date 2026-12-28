@@ -76,45 +76,65 @@ func (p *codexCLIProvider) Complete(ctx context.Context, req llm.CompletionReque
 	if err != nil {
 		return llm.Message{}, "", llm.Usage{}, err
 	}
+	prompt := codexTurnPrompt(string(payload))
+	message, stop, usage, answer, err := p.completeOnce(ctx, req.Tools, prompt)
+	if !errors.Is(err, ErrCodexInvalidToolArguments) {
+		return message, stop, usage, err
+	}
+	// The ARTEX tool was not executed: request a corrected representation of
+	// this one model turn before the engine considers replaying the whole work.
+	corrected, correctedStop, retryUsage, _, retryErr := p.completeOnce(ctx, req.Tools, codexRepairPrompt(prompt, answer))
+	usage.Add(retryUsage)
+	if retryErr != nil {
+		return llm.Message{}, "", usage, fmt.Errorf("Codex CLI não corrigiu os argumentos da ferramenta: %w", retryErr)
+	}
+	return corrected, correctedStop, usage, nil
+}
+
+func (p *codexCLIProvider) completeOnce(ctx context.Context, tools []llm.ToolSchema, prompt string) (llm.Message, string, llm.Usage, []byte, error) {
 	dir, err := os.MkdirTemp("", "artex-codex-provider-")
 	if err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+		return llm.Message{}, "", llm.Usage{}, nil, err
 	}
 	defer os.RemoveAll(dir)
 	schemaPath, answerPath, eventsPath, errorPath := filepath.Join(dir, "schema.json"), filepath.Join(dir, "answer.json"), filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "stderr.txt")
 	if err := os.WriteFile(schemaPath, codexOutputSchema, 0600); err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+		return llm.Message{}, "", llm.Usage{}, nil, err
 	}
 	events, err := os.Create(eventsPath)
 	if err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+		return llm.Message{}, "", llm.Usage{}, nil, err
 	}
 	defer events.Close()
 	stderr, err := os.Create(errorPath)
 	if err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+		return llm.Message{}, "", llm.Usage{}, nil, err
 	}
 	defer stderr.Close()
 	command := exec.CommandContext(ctx, p.bin, "exec", "--skip-git-repo-check", "-c", "daybreak=true", "--model", p.model, "--effort", p.effort,
 		"--cyber-access-program", "daybreak_blue", "--sandbox", "read-only", "--approvals-reviewer", "auto-review",
 		"--ephemeral", "--json", "--output-schema", schemaPath, "--output-last-message", answerPath, "-C", p.workdir, "-")
 	command.Stdout, command.Stderr = events, stderr
-	command.Stdin = strings.NewReader(codexTurnPrompt(string(payload)))
+	command.Stdin = strings.NewReader(prompt)
 	if err := command.Run(); err != nil {
 		if ctx.Err() != nil {
-			return llm.Message{}, "", llm.Usage{}, ctx.Err()
+			return llm.Message{}, "", llm.Usage{}, nil, ctx.Err()
 		}
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("Codex CLI Daybreak falhou: %w: %s", err, codexError(eventsPath, errorPath))
+		return llm.Message{}, "", llm.Usage{}, nil, fmt.Errorf("Codex CLI Daybreak falhou: %w: %s", err, codexError(eventsPath, errorPath))
 	}
 	answer, err := os.ReadFile(answerPath)
 	if err != nil {
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("Codex CLI não retornou resposta: %w", err)
+		return llm.Message{}, "", llm.Usage{}, nil, fmt.Errorf("Codex CLI não retornou resposta: %w", err)
 	}
-	message, stop, err := parseCodexOutput(answer, req.Tools)
+	message, stop, err := parseCodexOutput(answer, tools)
 	if err != nil {
-		return llm.Message{}, "", llm.Usage{}, err
+		return llm.Message{}, "", codexUsage(eventsPath), answer, err
 	}
-	return message, stop, codexUsage(eventsPath), nil
+	return message, stop, codexUsage(eventsPath), answer, nil
+}
+
+func codexRepairPrompt(prompt string, previous []byte) string {
+	return prompt + "\n\nA resposta anterior foi rejeitada porque um input_json de ferramenta ARTEX não era um objeto JSON válido. A ferramenta não foi executada. Corrija apenas a representação dos argumentos e devolva novamente o objeto completo do esquema, com as mesmas chamadas planejadas. Não execute as ferramentas pelo seu terminal. Resposta rejeitada:\n" + string(previous)
 }
 
 func codexTurnPrompt(requestJSON string) string {
