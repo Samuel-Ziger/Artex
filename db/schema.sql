@@ -362,7 +362,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','chatgpt-plan','codex-cli','claude-cli','openrouter')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','chatgpt-plan','codex-cli','claude-cli','openrouter','deepseek')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -419,7 +419,8 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- 每次启动执行,幂等:先删旧 CHECK 再建包含全部支持格式的新 CHECK。
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','chatgpt-plan','codex-cli','claude-cli','openrouter'));
+    CHECK (format IN ('openai','anthropic','openai-responses','chatgpt-plan','codex-cli','claude-cli','openrouter','deepseek'));
+
 
 -- 输出上限及其字段名；补旧库。默认 0 / '' = 不发送上限、沿用 max_tokens 字段名，
 -- 旧配置行为完全不变。
@@ -1440,3 +1441,33 @@ CREATE TABLE IF NOT EXISTS cve_candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_cve_candidates_observation
     ON cve_candidates(observation_id, checked_at DESC);
+
+-- Especialistas de tarefa: despacho, resultado estruturado e deduplicação.
+-- O resultado permanece ligado à intenção e aos ativos no grafo de exploração.
+CREATE TABLE IF NOT EXISTS task_specialist_dispatches (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    agent_key TEXT NOT NULL REFERENCES agents(key),
+    asset_ids BIGINT[] NOT NULL DEFAULT '{}',
+    evidence_node_ids BIGINT[] NOT NULL DEFAULT '{}',
+    signal TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    max_requests INTEGER NOT NULL DEFAULT 12,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed')),
+    result_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,intent_id,agent_key,fingerprint)
+);
+CREATE INDEX IF NOT EXISTS idx_task_specialist_dispatches_task ON task_specialist_dispatches(task_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS task_specialist_results (
+    id BIGSERIAL PRIMARY KEY,
+    dispatch_id BIGINT NOT NULL REFERENCES task_specialist_dispatches(id) ON DELETE CASCADE,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dedupe_key TEXT NOT NULL,
+    node_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    result JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,dedupe_key)
+);

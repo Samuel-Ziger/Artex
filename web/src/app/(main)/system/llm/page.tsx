@@ -490,6 +490,10 @@ function ProfileSheet({
                     setBaseUrl("https://openrouter.ai/api/v1");
                     setModel("openrouter/auto");
                   }
+                  if (next === "deepseek") {
+                    setBaseUrl("https://api.deepseek.com");
+                    setModel("deepseek-flash");
+                  }
                 }}
               >
                 <SelectTrigger>
@@ -503,6 +507,7 @@ function ProfileSheet({
                   <SelectItem value="codex-cli">{t("profile.formatCodexCLI")}</SelectItem>
                   <SelectItem value="claude-cli">{t("profile.formatClaudeCLI")}</SelectItem>
                   <SelectItem value="openrouter">OpenRouter</SelectItem>
+                  <SelectItem value="deepseek">DeepSeek API</SelectItem>
                 </SelectContent>
               </Select>
             </div>

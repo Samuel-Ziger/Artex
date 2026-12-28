@@ -1,5 +1,7 @@
 package agent
 
+import "github.com/Autumn-27/artex/db"
+
 // 本文件把内置 agent 的「默认提示词正文」(段 [A]) 变成可枚举、可被服务端幂等
 // 播种进 agent_prompts 表的目录 —— 镜像 toolcatalog.go 的 BuiltinToolSeeds()。
 //
@@ -133,7 +135,7 @@ const ReporterDefaultPrompt = `你是一个授权渗透测试系统里的**漏�
 // when an agent has no prompt yet), so the DB becomes the authoritative, editable
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
-	return map[string]string{
+	seeds := map[string]string{
 		"goals":             goalsDefaultTmplPt,
 		"planner":           plannerDefaultTmplPt,
 		"mainagent":         mainAgentDefaultTmplPt,
@@ -146,4 +148,8 @@ func BuiltinPromptSeeds() map[string]string {
 		"recon_versoes":     reconVersoesDefaultTmpl,
 		"inteligencia_cves": inteligenciaCVEsDefaultTmpl,
 	}
+	for _, specialist := range db.TaskSpecialists {
+		seeds[specialist.Key] = taskSpecialistPrompt(specialist)
+	}
+	return seeds
 }

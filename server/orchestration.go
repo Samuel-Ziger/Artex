@@ -42,6 +42,7 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
 	tools = append(tools, s.versionIntelTools()...)
+	tools = append(tools, s.taskSpecialistTools()...)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] falha ao carregar: %v", err)
@@ -488,6 +489,7 @@ func (s *Server) seedOrchestrationTools() {
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
 	}
 	s.seedVersionIntelTools()
+	s.seedTaskSpecialistTools()
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedPlannerDefaultBindings()

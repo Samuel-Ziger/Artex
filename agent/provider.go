@@ -89,6 +89,7 @@ type Config struct {
 	CodexCLI    bool
 	ClaudeCLI   bool
 	OpenRouter  bool
+	DeepSeek    bool
 	TokenSource BearerTokenSource
 }
 
@@ -166,6 +167,7 @@ func FromEnv() (Config, bool) {
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
 	openRouterKey := os.Getenv("OPENROUTER_API_KEY")
+	deepSeekKey := os.Getenv("DEEPSEEK_API_KEY")
 
 	if prov == "" {
 		switch {
@@ -175,6 +177,8 @@ func FromEnv() (Config, bool) {
 			prov = "openai"
 		case openRouterKey != "":
 			prov = "openrouter"
+		case deepSeekKey != "":
+			prov = "deepseek"
 		default:
 			return Config{}, false
 		}
@@ -201,6 +205,14 @@ func FromEnv() (Config, bool) {
 		}
 		if c.Model == "" {
 			c.Model = "openrouter/auto"
+		}
+	case "deepseek":
+		c.Format, c.DeepSeek, c.APIKey = llm.FormatOpenAI, true, deepSeekKey
+		if c.BaseURL == "" {
+			c.BaseURL = "https://api.deepseek.com"
+		}
+		if c.Model == "" {
+			c.Model = "deepseek-flash"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -250,6 +262,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
 			c.Model = "openrouter/auto"
+		}
+	case "deepseek":
+		c.Format = llm.FormatOpenAI
+		c.DeepSeek = true
+		if c.BaseURL == "" {
+			c.BaseURL = "https://api.deepseek.com"
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.Model == "" {
+			c.Model = "deepseek-flash"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -303,6 +325,9 @@ func isFalsy(s string) bool {
 
 // Provider returns the short provider name ("anthropic"/"openai").
 func (c Config) Provider() string {
+	if c.DeepSeek {
+		return "deepseek"
+	}
 	if c.OpenRouter {
 		return "openrouter"
 	}

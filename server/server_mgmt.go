@@ -2116,6 +2116,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	provider := strings.TrimSpace(req.Provider)
+	if provider == "deepseek" && baseURL == "" {
+		baseURL = "https://api.deepseek.com"
+	}
 	if provider == "openrouter" && baseURL == "" {
 		baseURL = "https://openrouter.ai/api/v1"
 	}
@@ -2142,7 +2145,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	var candidates []candidate
 	switch provider {
-	case "openai", "openai-responses", "openrouter":
+	case "openai", "openai-responses", "openrouter", "deepseek":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
 		// endpoint URL of either format.
 		if baseURL == "" {

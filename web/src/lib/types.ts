@@ -1067,7 +1067,7 @@ export interface NotificationDelivery {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "chatgpt-plan" | "codex-cli" | "claude-cli" | "openrouter";
+  format: "openai" | "anthropic" | "openai-responses" | "chatgpt-plan" | "codex-cli" | "claude-cli" | "openrouter" | "deepseek";
   base_url?: string;
   proxy?: string;
   model: string;

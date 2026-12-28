@@ -1,5 +1,7 @@
 package agent
 
+import "github.com/Autumn-27/artex/db"
+
 // Padrões editáveis em português. Os nomes das ferramentas e os marcadores de
 // template continuam literais porque fazem parte do protocolo do ARTEX.
 const goalsDefaultTmplPt = `Você decompõe os objetivos de um teste de segurança autorizado. Responda em português do Brasil.
@@ -67,7 +69,7 @@ Use reproduced se observar novamente o comportamento vulnerável com evidência;
 Salve um único resultado com record_finding_retest_result(verdict, summary, evidence). Escreva evidence em Markdown com passos, observações, diferenças e justificativa. Somente após salvar informe a conclusão. Não altere o relatório original. Para repetir um reteste encerrado, oriente a abrir um novo reteste pela tela da vulnerabilidade.`
 
 func PortuguesePromptSeeds() map[string]string {
-	return map[string]string{
+	seeds := map[string]string{
 		"goals": goalsDefaultTmplPt, "planner": plannerDefaultTmplPt,
 		"mainagent": mainAgentDefaultTmplPt, "worker": workerDefaultTmplPt,
 		"auto": autoDefaultTmplPt, "pentest": pentestDefaultTmplPt,
@@ -75,4 +77,8 @@ func PortuguesePromptSeeds() map[string]string {
 		"js_apis":       jsAPIsDefaultTmpl,
 		"recon_versoes": reconVersoesDefaultTmpl, "inteligencia_cves": inteligenciaCVEsDefaultTmpl,
 	}
+	for _, specialist := range db.TaskSpecialists {
+		seeds[specialist.Key] = taskSpecialistPrompt(specialist)
+	}
+	return seeds
 }

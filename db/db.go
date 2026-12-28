@@ -222,6 +222,14 @@ var builtinAgents = []builtinAgent{
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
 func (d *DB) seedBuiltins() error {
+	for _, specialist := range TaskSpecialists {
+		if _, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled,run_seconds,trigger_merge_mode)
+VALUES($1,$2,$3,'assistant',true,true,1200,'none')
+ON CONFLICT(key) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description`,
+			specialist.Key, specialist.Name, specialist.Description); err != nil {
+			return fmt.Errorf("agent %s: %w", specialist.Key, err)
+		}
+	}
 	for _, a := range builtinAgents {
 		var agentID int64
 		err := d.QueryRow(`
@@ -319,6 +327,18 @@ WHERE a.key='js_apis' AND m.name='browser'
 ON CONFLICT DO NOTHING`); err != nil {
 		return fmt.Errorf("vincular navegador ao agente JS e APIs: %w", err)
 	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('logica_negocio','diff_historico_js','owasp_a01','owasp_a02','owasp_a03','owasp_a04','owasp_a05','owasp_a07','owasp_a08','owasp_a10') AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador aos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('logica_negocio','diff_historico_js','owasp_a03') AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG aos especialistas: %w", err)
+	}
 	if v, _, _ := d.GetSetting("js_apis_browser_default_v1"); v != "done" {
 		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser'`); err != nil {
 			return fmt.Errorf("ativar navegador do agente JS e APIs: %w", err)
@@ -383,8 +403,8 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":    {"auto", "pentest", "worker", "js_apis"},
-	"js-api-tests": {"js_apis"},
+	"api-recon":    {"auto", "pentest", "worker", "js_apis", "diff_historico_js"},
+	"js-api-tests": {"js_apis", "logica_negocio", "owasp_a01", "owasp_a05", "owasp_a07"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
