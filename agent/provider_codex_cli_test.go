@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -30,6 +31,20 @@ func TestCodexCLIOutputRejectsInvalidToolCalls(t *testing.T) {
 	} {
 		if _, _, err := parseCodexOutput([]byte(raw), []llm.ToolSchema{{Name: "record_fact"}}); err == nil {
 			t.Errorf("accepted invalid response %s", raw)
+		}
+	}
+}
+
+func TestCodexCLIOutputAcceptsWrappedToolJSON(t *testing.T) {
+	for _, input := range []string{`{"command":"pwd"}`, `"{\"command\":\"pwd\"}"`, "```json\n{\"command\":\"pwd\"}\n```"} {
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte(`{"text":"","tool_calls":[{"name":"Bash","input_json":` + string(encoded) + `}]}`)
+		message, _, err := parseCodexOutput(raw, []llm.ToolSchema{{Name: "Bash"}})
+		if err != nil || len(message.Content) != 1 || string(message.Content[0].Input) != `{"command":"pwd"}` {
+			t.Fatalf("entrada=%q, mensagem=%#v, erro=%v", input, message, err)
 		}
 	}
 }

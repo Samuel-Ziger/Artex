@@ -540,6 +540,12 @@ func TestTaskLLMStreamDoesNotRetryDeterministicRejection(t *testing.T) {
 	}
 }
 
+func TestCodexInvalidToolArgumentsAreNotRetried(t *testing.T) {
+	if isRetryableStreamError(fmt.Errorf("%w: Bash", agent.ErrCodexInvalidToolArguments)) {
+		t.Fatal("argumentos inválidos do Codex CLI não devem ser repetidos sem correção")
+	}
+}
+
 func TestEngineReadyForTaskOverride(t *testing.T) {
 	t.Parallel()
 	e := &Engine{}

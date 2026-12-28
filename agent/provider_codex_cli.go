@@ -23,6 +23,9 @@ type codexCLIProvider struct {
 	bin, model, effort, workdir string
 }
 
+// ErrCodexInvalidToolArguments marks a malformed, deterministic tool response.
+var ErrCodexInvalidToolArguments = errors.New("Codex CLI retornou argumentos inválidos para ferramenta ARTEX")
+
 var codexOutputSchema = []byte(`{"type":"object","properties":{"text":{"type":"string"},"tool_calls":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"input_json":{"type":"string"}},"required":["name","input_json"],"additionalProperties":false}}},"required":["text","tool_calls"],"additionalProperties":false}`)
 
 type codexOutput struct {
@@ -115,7 +118,7 @@ func (p *codexCLIProvider) Complete(ctx context.Context, req llm.CompletionReque
 }
 
 func codexTurnPrompt(requestJSON string) string {
-	return `Você é o executor LLM de uma rodada dos agentes ARTEX. Cumpra as instruções de sistema e o histórico fornecidos em JSON abaixo. Use suas skills e seus servidores MCP configurados, incluindo Mind, quando forem úteis. Para as ferramentas listadas em "tools", devolva chamadas em "tool_calls" com o nome exato e os argumentos como JSON serializado em "input_json"; quem executa essas ferramentas é o ARTEX. Não as execute pelo seu terminal. Não acesse alvos pelo seu terminal nem por ferramentas próprias; ações no alvo devem passar pelas ferramentas ARTEX. Se não precisar de ferramenta ARTEX, responda em "text". Se precisar de ferramenta, pode deixar "text" vazio. Nunca retorne uma ferramenta inexistente. Escreva texto voltado ao usuário em português do Brasil e preserve evidências literalmente. Retorne somente o objeto do esquema solicitado.
+	return `Você é o executor LLM de uma rodada dos agentes ARTEX. Cumpra as instruções de sistema e o histórico fornecidos em JSON abaixo. Use suas skills e seus servidores MCP configurados, incluindo Mind, quando forem úteis. Para as ferramentas listadas em "tools", devolva chamadas em "tool_calls" com o nome exato e os argumentos como JSON serializado em "input_json"; quem executa essas ferramentas é o ARTEX. "input_json" deve conter um objeto JSON válido, com os campos exigidos pelo esquema da ferramenta: por exemplo, para Bash, "{\"command\":\"pwd\"}". Escape aspas e quebras de linha dentro dessa string. Nunca use texto simples, array ou string vazia em "input_json". Não execute ferramentas ARTEX pelo seu terminal. Não acesse alvos pelo seu terminal nem por ferramentas próprias; ações no alvo devem passar pelas ferramentas ARTEX. Se não precisar de ferramenta ARTEX, responda em "text". Se precisar de ferramenta, pode deixar "text" vazio. Nunca retorne uma ferramenta inexistente. Escreva texto voltado ao usuário em português do Brasil e preserve evidências literalmente. Retorne somente o objeto do esquema solicitado.
 
 Requisição ARTEX:
 ` + requestJSON
@@ -141,13 +144,13 @@ func parseCodexOutput(raw []byte, tools []llm.ToolSchema) (llm.Message, string, 
 		if !known[call.Name] {
 			return llm.Message{}, "", fmt.Errorf("Codex CLI solicitou ferramenta ARTEX desconhecida: %q", call.Name)
 		}
-		var input map[string]any
-		if err := json.Unmarshal([]byte(call.InputJSON), &input); err != nil || input == nil {
-			return llm.Message{}, "", fmt.Errorf("Codex CLI retornou argumentos inválidos para %s", call.Name)
+		input, err := parseCodexToolInput(call.InputJSON)
+		if err != nil {
+			return llm.Message{}, "", fmt.Errorf("%w: %s", ErrCodexInvalidToolArguments, call.Name)
 		}
 		message.Content = append(message.Content, llm.ContentBlock{
 			Type: llm.BlockToolUse, ID: fmt.Sprintf("codex_%d_%d", time.Now().UnixNano(), i),
-			Name: call.Name, Input: json.RawMessage(call.InputJSON),
+			Name: call.Name, Input: input,
 		})
 	}
 	if len(message.Content) == 0 {
@@ -157,6 +160,27 @@ func parseCodexOutput(raw []byte, tools []llm.ToolSchema) (llm.Message, string, 
 		return message, "tool_use", nil
 	}
 	return message, "end_turn", nil
+}
+
+func parseCodexToolInput(value string) (json.RawMessage, error) {
+	candidate := strings.TrimSpace(value)
+	if strings.HasPrefix(candidate, "```") && strings.HasSuffix(candidate, "```") {
+		candidate = strings.TrimSpace(strings.TrimSuffix(candidate, "```"))
+		candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "```"))
+		candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "json"))
+	}
+	for range 2 {
+		var input map[string]any
+		if err := json.Unmarshal([]byte(candidate), &input); err == nil && input != nil {
+			return json.RawMessage(candidate), nil
+		}
+		var wrapped string
+		if err := json.Unmarshal([]byte(candidate), &wrapped); err != nil {
+			break
+		}
+		candidate = strings.TrimSpace(wrapped)
+	}
+	return nil, ErrCodexInvalidToolArguments
 }
 
 func (p *codexCLIProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
