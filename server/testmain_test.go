@@ -2,6 +2,8 @@ package server
 
 import (
 	"database/sql"
+	"fmt"
+	"net/url"
 	"os"
 	"testing"
 
@@ -32,10 +34,30 @@ func TestMain(m *testing.M) {
 	// that need another language set it explicitly (t.Setenv / the settings table).
 	os.Setenv("ARTEX_LANG", "ko")
 
-	dsn, _, err := db.DSN()
-	if err != nil {
+	liveDSN, _, liveErr := db.DSN()
+	testDSN := os.Getenv("ARTEX_TEST_PG_DSN")
+	if testDSN == "" {
+		if liveErr == nil {
+			fmt.Fprintln(os.Stderr, "testes do servidor recusados: configure ARTEX_TEST_PG_DSN com outro banco; ARTEX_PG_DSN é o banco da aplicação")
+			os.Exit(2)
+		}
 		os.Exit(m.Run())
 	}
+	testURL, err := url.Parse(testDSN)
+	if err != nil || testURL.Path == "" || testURL.Path == "/" {
+		fmt.Fprintln(os.Stderr, "ARTEX_TEST_PG_DSN precisa indicar um banco de testes específico")
+		os.Exit(2)
+	}
+	if liveErr == nil {
+		liveURL, parseErr := url.Parse(liveDSN)
+		if parseErr != nil || testURL.Path == liveURL.Path {
+			fmt.Fprintln(os.Stderr, "ARTEX_TEST_PG_DSN precisa ter outro nome de banco que o ARTEX")
+			os.Exit(2)
+		}
+	}
+	os.Setenv("ARTEX_PG_DSN", testDSN)
+	os.Setenv("ARTEX_TEST_DB_ISOLATED", "1")
+	dsn := testDSN
 	conn, err := sql.Open("pgx", dsn)
 	if err != nil || conn.Ping() != nil {
 		os.Exit(m.Run())

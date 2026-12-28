@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -30,18 +29,8 @@ func newAuthTestRig(t *testing.T) *authTestRig {
 	t.Helper()
 	// Estes testes apagam auth.password_hash. Nunca use o banco da aplicação.
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_TEST_PG_DSN"))
-	if dsn == "" {
+	if dsn == "" || os.Getenv("ARTEX_TEST_DB_ISOLATED") != "1" {
 		t.Skip("configure ARTEX_TEST_PG_DSN com um banco exclusivo para testes de autenticação")
-	}
-	testURL, err := url.Parse(dsn)
-	if err != nil || testURL.Path == "" || testURL.Path == "/" {
-		t.Skip("ARTEX_TEST_PG_DSN precisa apontar para um banco de testes específico")
-	}
-	if liveDSN, _, liveErr := db.DSN(); liveErr == nil {
-		liveURL, parseErr := url.Parse(liveDSN)
-		if parseErr != nil || testURL.Path == liveURL.Path {
-			t.Skip("o banco de autenticação dos testes precisa ter outro nome que o banco do ARTEX")
-		}
 	}
 	d, err := db.Open(dsn)
 	if err != nil {
