@@ -132,6 +132,8 @@ func TestClaudeCodePlanLimitFallsBackToReserve(t *testing.T) {
 func TestClaudeUsageLimitClassification(t *testing.T) {
 	for _, message := range []string{
 		"You've hit your session limit · resets at 5pm",
+		"Claude Code falhou: exit status 1: You've hit your 5-hour limit · resets 6:20pm",
+		"You've hit your 12 hour limit",
 		"You’ve hit your weekly limit",
 		"You've hit your Opus limit",
 		"You've hit your Sonnet limit",

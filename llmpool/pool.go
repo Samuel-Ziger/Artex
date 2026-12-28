@@ -225,13 +225,14 @@ func statusOf(err error) int {
 // IsClaudeUsageLimitMessage recognizes exhausted Claude Code plan/credit limits.
 // Keep this narrower than a generic rate limit: short throttling should not
 // disable an otherwise usable profile.
+var claudePlanLimitRe = regexp.MustCompile(`you(?:'ve| have) hit your (?:\d+[- ]hours?|session|weekly|daily|opus|sonnet|monthly spend|individual usage) limit\b`)
+
 func IsClaudeUsageLimitMessage(message string) bool {
 	message = strings.ToLower(strings.ReplaceAll(message, "’", "'"))
-	message = strings.ReplaceAll(message, "you have hit your", "you've hit your")
+	if claudePlanLimitRe.MatchString(message) {
+		return true
+	}
 	for _, marker := range []string{
-		"you've hit your session limit", "you've hit your weekly limit",
-		"you've hit your opus limit", "you've hit your sonnet limit",
-		"you've hit your monthly spend limit", "you've hit your individual usage limit",
 		"spend limit reached", "out of usage credits", "credit balance too low",
 	} {
 		if strings.Contains(message, marker) {
