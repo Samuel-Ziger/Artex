@@ -227,6 +227,7 @@ func statusOf(err error) int {
 // disable an otherwise usable profile.
 func IsClaudeUsageLimitMessage(message string) bool {
 	message = strings.ToLower(strings.ReplaceAll(message, "’", "'"))
+	message = strings.ReplaceAll(message, "you have hit your", "you've hit your")
 	for _, marker := range []string{
 		"you've hit your session limit", "you've hit your weekly limit",
 		"you've hit your opus limit", "you've hit your sonnet limit",
