@@ -73,7 +73,24 @@ func (p *claudeCLIProvider) Complete(ctx context.Context, req llm.CompletionRequ
 		if ctx.Err() != nil {
 			return llm.Message{}, "", llm.Usage{}, ctx.Err()
 		}
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("Claude Code falhou: %w: %s", err, tail(stderr.String(), 1200))
+		failure := strings.TrimSpace(stderr.String())
+		if failure == "" {
+			// Claude Code can put a structured plan-limit error on stdout while
+			// exiting nonzero and leaving stderr empty.
+			var cliError struct {
+				Result string `json:"result"`
+				Error  struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(stdout.String()), &cliError) == nil {
+				failure = cliError.Result
+				if failure == "" {
+					failure = cliError.Error.Message
+				}
+			}
+		}
+		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("Claude Code falhou: %w: %s", err, tail(failure, 1200))
 	}
 	var result struct {
 		IsError          bool            `json:"is_error"`

@@ -25,6 +25,8 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`billing_not_active`,
 		`credit balance is too low`,
 		`账户余额不足，请充值`,
+		`Claude Code não concluiu a rodada: You've hit your session limit`,
+		`Claude Code não concluiu a rodada: You’ve hit your weekly limit`,
 	}
 	for _, message := range positive {
 		if !IsQuotaExhaustedMessage(message) {
@@ -46,6 +48,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`status 500: internal server error`,
 		`status=503: insufficient_quota`,
 		`context length exceeded`,
+		`You've used 85% of your weekly limit`,
 	}
 	for _, message := range negative {
 		if IsQuotaExhaustedMessage(message) {

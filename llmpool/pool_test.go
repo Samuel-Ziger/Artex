@@ -110,6 +110,51 @@ func TestFailoverOnNoCredit(t *testing.T) {
 	}
 }
 
+func TestClaudeCodePlanLimitFallsBackToReserve(t *testing.T) {
+	primary := &fakeProv{name: "claude", errs: []error{errors.New("Claude Code não concluiu a rodada: You've hit your weekly limit")}}
+	reserve := okProv("daybreak", "resposta da reserva")
+	reg := NewRegistry(nil, nil)
+	pool := New([]*Member{member(1, "claude", 10, primary), member(2, "daybreak", 5, reserve)}, reg)
+
+	got, err := drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || got != "resposta da reserva" {
+		t.Fatalf("primeira rodada: texto=%q erro=%v", got, err)
+	}
+	if !reg.IsOpen(1) {
+		t.Fatal("limite do plano deve abrir o disjuntor imediatamente")
+	}
+	_, err = drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || primary.calls != 1 || reserve.calls != 2 {
+		t.Fatalf("segunda rodada: erro=%v chamadas claude=%d reserva=%d", err, primary.calls, reserve.calls)
+	}
+}
+
+func TestClaudeUsageLimitClassification(t *testing.T) {
+	for _, message := range []string{
+		"You've hit your session limit · resets at 5pm",
+		"You’ve hit your weekly limit",
+		"You've hit your Opus limit",
+		"You've hit your Sonnet limit",
+		"You've hit your monthly spend limit",
+		"You've hit your individual usage limit",
+		"Out of usage credits",
+		"Credit balance too low",
+	} {
+		if !IsClaudeUsageLimitMessage(message) {
+			t.Errorf("limite não reconhecido: %q", message)
+		}
+	}
+	for _, message := range []string{
+		"You've used 85% of your weekly limit",
+		"rate limit exceeded",
+		"You've hit your context limit",
+	} {
+		if IsClaudeUsageLimitMessage(message) {
+			t.Errorf("falso limite: %q", message)
+		}
+	}
+}
+
 // A 402 is deterministic: one failure must open the breaker, so the NEXT request
 // skips that profile entirely instead of paying for another round-trip.
 func TestHardFailureTripsBreakerImmediately(t *testing.T) {

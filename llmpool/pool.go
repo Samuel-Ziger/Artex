@@ -40,7 +40,7 @@ type Member struct {
 const RankActive = int(^uint(0)>>1) - 1
 
 // ErrExhausted is returned when every member of the chain failed.
-var ErrExhausted = errors.New("LLM 폴백 체인: 사용 가능한 설정이 없습니다")
+var ErrExhausted = errors.New("cadeia de reserva de LLM esgotada: nenhuma configuração disponível")
 
 // Pool is an llm.Provider that fails over across an ordered chain of members.
 // It is safe for concurrent use: members are immutable after construction and
@@ -106,18 +106,18 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			lastErr = failed
 			hard := isHardFailure(failed)
 			if p.health.Trip(m.ID, trimErr(failed), hard) {
-				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
+				log.Printf("[llmpool] configuração %q(%s) entrou em resfriamento: %s", m.Name, m.Model, trimErr(failed))
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
-				log.Printf("[llmpool] LLM 故障转移：%q(%s) → %q(%s)，原因：%s",
+				log.Printf("[llmpool] troca de LLM: %q(%s) → %q(%s), motivo: %s",
 					m.Name, m.Model, n.Name, n.Model, trimErr(failed))
 			}
 		}
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
+		log.Printf("[llmpool] cadeia de reserva esgotada (%d configurações falharam), último erro: %s", len(order), trimErr(lastErr))
 		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
 	}
 }
@@ -145,18 +145,18 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = err
 		hard := isHardFailure(err)
 		if p.health.Trip(m.ID, trimErr(err), hard) {
-			log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
+			log.Printf("[llmpool] configuração %q(%s) entrou em resfriamento: %s", m.Name, m.Model, trimErr(err))
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
-			log.Printf("[llmpool] LLM 故障转移：%q(%s) → %q(%s)，原因：%s",
+			log.Printf("[llmpool] troca de LLM: %q(%s) → %q(%s), motivo: %s",
 				m.Name, m.Model, n.Name, n.Model, trimErr(err))
 		}
 	}
 	if lastErr == nil {
 		lastErr = ErrExhausted
 	}
-	log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
+	log.Printf("[llmpool] cadeia de reserva esgotada (%d configurações falharam), último erro: %s", len(order), trimErr(lastErr))
 	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr)
 }
 
@@ -222,6 +222,24 @@ func statusOf(err error) int {
 	return code
 }
 
+// IsClaudeUsageLimitMessage recognizes exhausted Claude Code plan/credit limits.
+// Keep this narrower than a generic rate limit: short throttling should not
+// disable an otherwise usable profile.
+func IsClaudeUsageLimitMessage(message string) bool {
+	message = strings.ToLower(strings.ReplaceAll(message, "’", "'"))
+	for _, marker := range []string{
+		"you've hit your session limit", "you've hit your weekly limit",
+		"you've hit your opus limit", "you've hit your sonnet limit",
+		"you've hit your monthly spend limit", "you've hit your individual usage limit",
+		"spend limit reached", "out of usage credits", "credit balance too low",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -243,6 +261,9 @@ func shouldFailover(ctx context.Context, err error) bool {
 	}
 	switch code := statusOf(err); {
 	case code == 0:
+		if IsClaudeUsageLimitMessage(msg) {
+			return true
+		}
 		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded_error"} {
 			if strings.Contains(msg, marker) {
 				return true
@@ -269,6 +290,9 @@ func EligibleForFailover(ctx context.Context, err error) bool { return shouldFai
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
+	if IsClaudeUsageLimitMessage(err.Error()) {
+		return true
+	}
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true

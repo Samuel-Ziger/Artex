@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -412,6 +413,9 @@ func IsQuotaExhaustedMessage(message string) bool {
 	// These limits recover with time and must stay on the current provider.
 	if transientQuotaLimit.MatchString(message) {
 		return false
+	}
+	if llmpool.IsClaudeUsageLimitMessage(message) {
+		return true
 	}
 	markers := []string{
 		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted",
