@@ -2082,7 +2082,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "claude-cli" {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"claude-mythos-5", "claude-opus-5", "claude-sonnet-5"}})
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5", "claude-sonnet-5"}})
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "chatgpt-plan" {
