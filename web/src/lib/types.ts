@@ -330,6 +330,44 @@ export interface CoverageAssetRefs {
   findings: CoverageAssetRef[];
 }
 
+export interface VersionObservation {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  product: string;
+  upstream_version: string;
+  distribution: string;
+  distribution_version: string;
+  package_name: string;
+  package_revision: string;
+  method: string;
+  evidence: string;
+  confidence: Record<string, "observed" | "inferred" | "unknown">;
+  observed_at: string;
+}
+
+export interface CVECandidate {
+  id: number;
+  observation_id: number;
+  cve_id: string;
+  applicability: "possible" | "uncertain" | "not_applicable";
+  affected_versions: string;
+  fixed_versions: string;
+  conditions: string;
+  conditions_to_check: string[];
+  sources: { kind: string; url: string }[];
+  public_poc_url: string;
+  kev: boolean;
+  rationale: string;
+  checked_at: string;
+  verification_intent_id?: number;
+}
+
+export interface VersionIntelligence {
+  observations: VersionObservation[];
+  candidates: CVECandidate[];
+}
+
 // ---- Workspace file manager (workDir) ----
 export interface WorkspaceEntry {
   name: string;

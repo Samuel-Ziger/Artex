@@ -1384,3 +1384,59 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+
+-- Inteligência de versões e CVEs: evidências permanecem ligadas ao ativo e à
+-- tarefa. Candidatas não são findings; somente uma validação reproduzida pode
+-- criar uma vulnerabilidade confirmada no grafo de exploração.
+CREATE TABLE IF NOT EXISTS version_recon_checks (
+    task_id      BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id     BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    outcome      TEXT NOT NULL CHECK (outcome IN ('observed','unidentified')),
+    note         TEXT NOT NULL DEFAULT '',
+    checked_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS version_observations (
+    id                   BIGSERIAL PRIMARY KEY,
+    task_id              BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id             BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    product              TEXT NOT NULL,
+    upstream_version     TEXT NOT NULL DEFAULT '',
+    distribution         TEXT NOT NULL DEFAULT '',
+    distribution_version TEXT NOT NULL DEFAULT '',
+    package_name         TEXT NOT NULL DEFAULT '',
+    package_revision     TEXT NOT NULL DEFAULT '',
+    method               TEXT NOT NULL,
+    evidence             TEXT NOT NULL,
+    confidence           JSONB NOT NULL DEFAULT '{}',
+    observed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fingerprint          TEXT NOT NULL,
+    UNIQUE (task_id, asset_id, fingerprint),
+    CONSTRAINT ck_version_confidence CHECK (jsonb_typeof(confidence) = 'object')
+);
+CREATE INDEX IF NOT EXISTS idx_version_observations_asset
+    ON version_observations(task_id, asset_id, observed_at DESC);
+
+CREATE TABLE IF NOT EXISTS cve_candidates (
+    id                  BIGSERIAL PRIMARY KEY,
+    observation_id      BIGINT NOT NULL REFERENCES version_observations(id) ON DELETE CASCADE,
+    cve_id              TEXT NOT NULL,
+    applicability       TEXT NOT NULL CHECK (applicability IN ('possible','uncertain','not_applicable')),
+    affected_versions   TEXT NOT NULL DEFAULT '',
+    fixed_versions      TEXT NOT NULL DEFAULT '',
+    conditions          TEXT NOT NULL DEFAULT '',
+    conditions_to_check TEXT[] NOT NULL DEFAULT '{}',
+    sources             JSONB NOT NULL DEFAULT '[]',
+    public_poc_url      TEXT NOT NULL DEFAULT '',
+    kev                 BOOLEAN NOT NULL DEFAULT false,
+    rationale           TEXT NOT NULL,
+    checked_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    hint_node_id        BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    verification_intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    UNIQUE (observation_id, cve_id),
+    CONSTRAINT ck_cve_sources CHECK (jsonb_typeof(sources) = 'array')
+);
+CREATE INDEX IF NOT EXISTS idx_cve_candidates_observation
+    ON cve_candidates(observation_id, checked_at DESC);

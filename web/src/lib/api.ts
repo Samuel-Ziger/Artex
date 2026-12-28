@@ -103,6 +103,7 @@ import type {
   TrafficResp,
   UpdateCheck,
   UsageStats,
+  VersionIntelligence,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -449,6 +450,8 @@ export const api = {
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // 某资产在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+  taskAssetVersionIntelligence: (id: string, assetId: number) =>
+    get<VersionIntelligence>(`/tasks/${id}/assets/${assetId}/version-intelligence`),
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),

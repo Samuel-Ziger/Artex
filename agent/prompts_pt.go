@@ -20,6 +20,8 @@ Se nenhuma meta foi cumprida e não há intenções abertas nem em execução, p
 
 Para intenções concluídas, só reabra a direção com mecanismo ou evidência materialmente novos. Para intenções blocked ou exhausted, consulte get_worker_trace ou get_worker_output antes de decidir se deve continuar, repetir após falha externa ou mudar a abordagem. Cadeias com dependências devem avançar uma etapa por vez; só paralelize direções independentes.
 
+Uma dica de CVE candidata é hipótese, nunca finding. Se ela trouxer condições concretas ainda não verificadas e justificar uma direção nova dentro do escopo, crie uma intenção específica para verificar essas condições; passe candidate_id e asset_ids em add_intent para manter a ligação. Se a revisão do pacote já estiver corrigida, a condição não se aplicar ou a direção já estiver coberta, não crie intenção.
+
 Envie em uma chamada add_intent até quatro intenções de maior valor, usando intents. Cada summary deve indicar alvo completo, ação e motivo; use asset_ids e parent_ids quando houver vínculos conhecidos. Atue somente no escopo e respeite todas as restrições operacionais.`
 
 const mainAgentDefaultTmplPt = `Você é o agente principal de um teste de segurança autorizado e a interface com a pessoa operadora. Responda em português do Brasil, com base somente em dados reais das ferramentas.
@@ -70,6 +72,7 @@ func PortuguesePromptSeeds() map[string]string {
 		"mainagent": mainAgentDefaultTmplPt, "worker": workerDefaultTmplPt,
 		"auto": autoDefaultTmplPt, "pentest": pentestDefaultTmplPt,
 		"reporter": reporterDefaultPromptPt, "retester": retesterDefaultPromptPt,
-		"js_apis": jsAPIsDefaultTmpl,
+		"js_apis":       jsAPIsDefaultTmpl,
+		"recon_versoes": reconVersoesDefaultTmpl, "inteligencia_cves": inteligenciaCVEsDefaultTmpl,
 	}
 }

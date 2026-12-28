@@ -216,6 +216,8 @@ var builtinAgents = []builtinAgent{
 	{"pesquisa_interna", "Pesquisa Interna", "assistant", "Consulta o RAG interno e devolve somente o que encontrou, com as fontes.", nil, false, nil},
 	{"steroids", "Steroids", "assistant", "Escolhe e executa ferramentas do HexStrike dentro do escopo autorizado e devolve o resultado real.", nil, false, nil},
 	{"js_apis", "JS e APIs", "assistant", "Mapeia aplicações JavaScript e APIs com api-recon e verifica fluxos, controles e vulnerabilidades com testes reproduzíveis.", nil, false, nil},
+	{"recon_versoes", "Reconhecimento de versões", "assistant", "Identifica produto, versão, distribuição e revisão do pacote com evidência e confiança por campo.", nil, false, nil},
+	{"inteligencia_cves", "Inteligência de CVEs", "assistant", "Correlaciona versões observadas com boletins e registra apenas CVEs candidatas e condições a verificar.", nil, false, nil},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -240,6 +242,12 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 				return fmt.Errorf("agent %s var %s: %w", a.key, v.name, err)
 			}
 		}
+	}
+	if v, _, _ := d.GetSetting("version_intel_web_search_v1"); v != "done" {
+		if _, err := d.Exec(`UPDATE agents SET web_search=true WHERE key IN ('recon_versoes','inteligencia_cves')`); err != nil {
+			return fmt.Errorf("ativar pesquisa dos agentes de versões e CVEs: %w", err)
+		}
+		_ = d.SetSetting("version_intel_web_search_v1", "done")
 	}
 	// Drop catalog entries for variables that were renamed, so the white-list no
 	// longer advertises a name templates can't resolve (EngagementTitle→Description).
