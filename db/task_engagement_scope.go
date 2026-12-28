@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const MaxEngagementTargets = 100
+const MaxEngagementTargets = 500
 
 // EngagementScope is validated before task creation and committed with the task.
 // Each target also becomes an allow rule; excluded targets become block rules.

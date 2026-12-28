@@ -4,6 +4,8 @@ Na tela **Nova tarefa**, escolha a categoria **Bug Bounty** ou **Pentest**. A de
 
 Preencha **Alvos autorizados** com um item por linha. São aceitos domínio exato, `*.dominio`, IP, CIDR e URL. Uma URL é interpretada pelo host: caminho, esquema e porta não limitam o teste. Use as regras de interceptação da tarefa quando precisar restringir um caminho ou uma URL específica. O domínio exato não libera automaticamente subdomínios; `*.dominio` libera somente os subdomínios, não o domínio principal. Para incluir ambos, liste ambos.
 
+Cada lista aceita até 500 entradas, com limite combinado de 32 KiB para manter o contexto da tarefa utilizável.
+
 Preencha **Alvos fora de escopo** com o mesmo formato. Eles viram regras de bloqueio e têm precedência sobre as liberações. **Regras e restrições do programa** recebe limites de requisições, técnicas proibidas, horários e outras condições em texto livre.
 
 Quando há alvos autorizados, todas as permissões devem estar nessa lista. Regras manuais adicionais de liberação são recusadas para evitar ampliar o escopo por acidente. Regras manuais de bloqueio continuam disponíveis.
