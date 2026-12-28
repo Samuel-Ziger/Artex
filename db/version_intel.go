@@ -79,7 +79,7 @@ func (d *DB) VersionTargets(taskID int64, limit int) ([]VersionTarget, error) {
 	rows, err := d.Query(`SELECT a.id,a.type,COALESCE(a.url,''),COALESCE(a.domain,''),COALESCE(a.ip,''),
 COALESCE(a.port,0),COALESCE(a.service_name,''),array_to_json(a.technologies)::text
 FROM assets a JOIN tasks t ON t.id=$1
-WHERE t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status='running'
+WHERE t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status NOT IN ('done','failed','timeout')
   AND t.id=ANY(a.task_ids) AND a.type IN ('service','app')
   AND NOT EXISTS (SELECT 1 FROM version_recon_checks c WHERE c.task_id=t.id AND c.asset_id=a.id
                   AND c.checked_at > now()-interval '24 hours')
@@ -109,7 +109,7 @@ func (d *DB) PendingVersionReconTasks(limit int) ([]VersionReconTask, error) {
 		limit = 10
 	}
 	rows, err := d.Query(`SELECT DISTINCT t.id,t.description,t.goal FROM tasks t JOIN assets a ON t.id=ANY(a.task_ids)
-WHERE t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status='running'
+WHERE t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status NOT IN ('done','failed','timeout')
 AND a.type IN ('service','app')
 AND NOT EXISTS (SELECT 1 FROM version_recon_checks c WHERE c.task_id=t.id AND c.asset_id=a.id
                 AND c.checked_at > now()-interval '24 hours')
@@ -135,7 +135,7 @@ func (d *DB) versionAssetInTask(taskID, assetID int64) error {
 	}
 	var ok bool
 	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks t JOIN assets a ON a.id=$2
-WHERE t.id=$1 AND t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status='running'
+WHERE t.id=$1 AND t.deleted_at IS NULL AND NOT t.paused AND NOT t.queued AND t.status NOT IN ('done','failed','timeout')
 AND t.id=ANY(a.task_ids))`, taskID, assetID).Scan(&ok)
 	if err != nil {
 		return err

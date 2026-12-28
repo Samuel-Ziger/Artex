@@ -14,9 +14,6 @@ func TestVersionIntelligenceFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
-	if err := d.SetStatus(task.ID, "running"); err != nil {
-		t.Fatal(err)
-	}
 	var assetID int64
 	err = d.QueryRow(`INSERT INTO assets(type,task_ids,service_type,service_name,port,ip)
 VALUES('service',$1,'other','ssh',22,'192.0.2.79') RETURNING id`, []int64{task.ID}).Scan(&assetID)
