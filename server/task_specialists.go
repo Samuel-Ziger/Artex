@@ -311,6 +311,19 @@ func (s *Server) seedTaskSpecialistTools() {
 			_ = s.m.PG().SetSetting("specialist_tasklink_tools_v2", "done")
 		}
 	}
+	if v, _, _ := s.m.PG().GetSetting("validator_mcp_visibility_v1"); v != "done" {
+		if _, err := s.m.PG().Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='validador_independente' AND m.name IN ('browser','hexstrike')
+ON CONFLICT DO NOTHING`); err != nil {
+			log.Printf("[specialists] vincular MCPs ao validador: %v", err)
+		} else {
+			var count int
+			if err := s.m.PG().QueryRow(`SELECT count(DISTINCT m.name) FROM agent_visibility v JOIN agents a ON a.id=v.agent_id JOIN mcp_servers m ON m.id=v.resource_id WHERE a.key='validador_independente' AND m.name IN ('browser','hexstrike') AND v.enabled`).Scan(&count); err == nil && count == 2 {
+				_ = s.m.PG().SetSetting("validator_mcp_visibility_v1", "done")
+			}
+		}
+	}
 	if v, _, _ := s.m.PG().GetSetting("specialist_a03_version_reads_v1"); v != "done" {
 		if err := s.m.PG().AddAgentToToolBinding("owasp_a03", []string{"get_version_observation", "list_asset_version_intelligence"}); err != nil {
 			log.Printf("[specialists] vincular inteligência de versões ao A03: %v", err)
