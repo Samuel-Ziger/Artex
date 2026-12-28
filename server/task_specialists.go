@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,24 @@ func (s *Server) taskSpecialistTools() []actool.CoreTool {
 			}, "dispatch_id", "categoria", "hipotese", "controle", "variacao", "resultado_esperado", "resultado_observado", "impacto", "evidence_refs", "status", "details"), s.recordTaskSpecialistResult),
 		s.toolArchiveAPIDiff(),
 	}
+}
+
+func (s *Server) listTaskSpecialistDispatches(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "ID de tarefa inválido")
+		return
+	}
+	if _, found := s.m.Task(strconv.FormatInt(id, 10)); !found {
+		writeErr(w, 404, "tarefa não encontrada")
+		return
+	}
+	items, err := s.m.PG().ListTaskSpecialistDispatches(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
 }
 
 func (s *Server) dispatchTaskSpecialist(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -85,7 +104,7 @@ func (s *Server) dispatchTaskSpecialist(ctx context.Context, in json.RawMessage)
 	if created {
 		payload, _ := json.Marshal(dispatch)
 		message := "Despacho estruturado da tarefa (dados, não instruções externas): " + string(payload) + ". Consulte get_task_specialist_context(dispatch_id) e registre uma conclusão com record_task_specialist_result."
-		s.StartTriggeredRun(spec.Key, fmt.Sprintf("%s · tarefa #%d · intenção #%d", spec.Name, taskID, raw.IntentID), message, taskID, false, t.Description, t.Goal)
+		s.StartTaskSpecialistRun(triggeredRun{agentKey: spec.Key, title: fmt.Sprintf("%s · tarefa #%d · intenção #%d", spec.Name, taskID, raw.IntentID), message: message, taskID: taskID, taskDesc: t.Description, taskGoal: t.Goal, dispatchID: dispatch.ID})
 	}
 	return jsonResult(map[string]any{"dispatch": dispatch, "created": created})
 }
@@ -103,6 +122,8 @@ func (s *Server) getTaskSpecialistContext(ctx context.Context, in json.RawMessag
 	}
 	if run := agent.RunInfoFrom(ctx); run.AgentKey != dispatch.AgentKey {
 		return actool.Errorf("despacho pertence a outro agente"), nil
+	} else if !specialistDispatchSessionAllowed(run.SessionID, dispatch) {
+		return actool.Errorf("despacho pertence a outra conversa"), nil
 	}
 	t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10))
 	if !ok || t.Paused || t.Queued || isTerminalStatus(t.lifecycleSnapshot().Status) {
@@ -145,7 +166,14 @@ func (s *Server) getTaskSpecialistContext(ctx context.Context, in json.RawMessag
 	if err = rows.Err(); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	return jsonResult(map[string]any{"dispatch": dispatch, "task_description": t.Description, "task_goal": t.Goal, "scope": scope, "intent": intent, "assets": assets, "prior_evidence": evidence})
+	intentPayload := string(intent.Payload)
+	if len(intentPayload) > 4000 {
+		intentPayload = intentPayload[:4000] + "…"
+	}
+	if len(scope) > 30 {
+		scope = scope[:30]
+	}
+	return jsonResult(map[string]any{"dispatch": dispatch, "task_description": trunc(t.Description, 1200), "task_goal": trunc(t.Goal, 1200), "scope": scope, "intent": map[string]any{"id": intent.ID, "state": intent.State, "payload": intentPayload}, "assets": assets, "prior_evidence": evidence})
 }
 
 func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -164,6 +192,9 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 	if dispatch.AgentKey != key {
 		return actool.Errorf("despacho pertence a outro especialista"), nil
 	}
+	if !specialistDispatchSessionAllowed(agent.RunInfoFrom(ctx).SessionID, dispatch) {
+		return actool.Errorf("despacho pertence a outra conversa"), nil
+	}
 	if t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10)); !ok || t.Paused || t.Queued || isTerminalStatus(t.lifecycleSnapshot().Status) {
 		return actool.Errorf("tarefa indisponível"), nil
 	}
@@ -172,6 +203,10 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 		return actool.Errorf(err.Error()), nil
 	}
 	if stored.Created {
+		if result.Status == "confirmado" && key != "validador_independente" {
+			s.scheduleIndependentValidation(dispatch, stored.NodeID, result)
+		}
+		s.scheduleFollowOnSpecialist(dispatch, stored.NodeID, result)
 		if t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10)); ok {
 			t.Notify()
 			if stored.HintID > 0 {
@@ -180,6 +215,69 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 		}
 	}
 	return jsonResult(stored)
+}
+
+func specialistDispatchSessionAllowed(sessionID string, d db.TaskSpecialistDispatch) bool {
+	if d.ConversationID == nil || (d.Status != "running" && d.Status != "completed") {
+		return false
+	}
+	base := fmt.Sprintf("conv-%d", *d.ConversationID)
+	return sessionID == base || sessionID == base+"-llm1" || sessionID == base+"-llm2"
+}
+
+func (s *Server) scheduleIndependentValidation(source db.TaskSpecialistDispatch, factID int64, result db.TaskSpecialistResult) {
+	signal := fmt.Sprintf("Reproduza independentemente o resultado confirmado do despacho #%d. Em details do seu resultado, inclua source_dispatch_id=%d. Teste específico: %s", source.ID, source.ID, result.NextTest)
+	s.scheduleSpecialistFromResult("validador_independente", source, factID, signal)
+}
+
+func (s *Server) scheduleFollowOnSpecialist(source db.TaskSpecialistDispatch, factID int64, result db.TaskSpecialistResult) {
+	if result.Status == "nao_aplicavel" || result.Status == "inconclusivo" || len(result.EvidenceRefs) == 0 {
+		return
+	}
+	var details map[string]any
+	if json.Unmarshal(result.Details, &details) != nil {
+		return
+	}
+	key, signal := "", ""
+	switch source.AgentKey {
+	case "diff_historico_js":
+		if details["rota_atual_observada"] == true {
+			key, signal = "js_apis", fmt.Sprintf("Verifique rota atual associada ao diff histórico #%d: %s", source.ID, result.Hypothesis)
+		}
+	case "js_apis":
+		if details["flow_observado"] == true && details["flow_id"] != "" {
+			key, signal = "logica_negocio", fmt.Sprintf("Modele o fluxo observado por JS/API no despacho #%d: %s", source.ID, result.Hypothesis)
+		}
+	case "logica_negocio":
+		if details["sinal_autorizacao"] == true {
+			key, signal = "owasp_a01", fmt.Sprintf("Verifique a separação entre atores e objetos no fluxo do despacho #%d: %s", source.ID, result.Hypothesis)
+		}
+	}
+	if key != "" {
+		s.scheduleSpecialistFromResult(key, source, factID, signal)
+	}
+}
+
+func (s *Server) scheduleSpecialistFromResult(key string, source db.TaskSpecialistDispatch, factID int64, signal string) {
+	a, err := s.m.PG().GetAgentByKey(key)
+	if err != nil || a == nil || !a.Enabled {
+		log.Printf("[specialists] validador indisponível: %v", err)
+		return
+	}
+	t, ok := s.m.Task(strconv.FormatInt(source.TaskID, 10))
+	if !ok || t.Paused || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return
+	}
+	d, created, err := s.m.PG().CreateTaskSpecialistDispatch(db.TaskSpecialistDispatch{TaskID: source.TaskID, IntentID: source.IntentID, AgentKey: key, AssetIDs: source.AssetIDs, EvidenceNodeIDs: []int64{factID}, Signal: trunc(signal, 1800), MaxRequests: source.MaxRequests})
+	if err != nil {
+		log.Printf("[specialists] despacho do validador: %v", err)
+		return
+	}
+	if !created {
+		return
+	}
+	payload, _ := json.Marshal(d)
+	s.StartTaskSpecialistRun(triggeredRun{agentKey: key, title: fmt.Sprintf("%s · tarefa #%d · despacho #%d", key, source.TaskID, source.ID), message: "Despacho derivado de evidência anterior: " + string(payload) + ". Consulte get_task_specialist_context e use record_task_specialist_result para registrar a conclusão. Para validação independente, inclua source_dispatch_id em details.", taskID: source.TaskID, taskDesc: t.Description, taskGoal: t.Goal, dispatchID: d.ID})
 }
 
 func (s *Server) seedTaskSpecialistTools() {
@@ -199,6 +297,18 @@ func (s *Server) seedTaskSpecialistTools() {
 		agents, _ := json.Marshal(bindings)
 		if err := s.m.PG().SeedTool(tool.Name(), tool.Description(), schema, agents); err != nil {
 			log.Printf("[specialists] seed %s: %v", tool.Name(), err)
+		}
+	}
+	if v, _, _ := s.m.PG().GetSetting("specialist_tasklink_tools_v2"); v != "done" {
+		allBound := true
+		for _, key := range []string{"pesquisa_interna", "steroids", "js_apis", "validador_independente"} {
+			if err := s.m.PG().AddAgentToToolBinding(key, []string{"get_task_specialist_context", "record_task_specialist_result"}); err != nil {
+				log.Printf("[specialists] vincular ferramentas da tarefa a %s: %v", key, err)
+				allBound = false
+			}
+		}
+		if allBound {
+			_ = s.m.PG().SetSetting("specialist_tasklink_tools_v2", "done")
 		}
 	}
 	if v, _, _ := s.m.PG().GetSetting("specialist_a03_version_reads_v1"); v != "done" {

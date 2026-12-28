@@ -234,7 +234,7 @@ func TestShouldFailoverByStatus(t *testing.T) {
 		want   bool
 	}{
 		{400, false}, // bad/over-long request fails identically everywhere
-		{401, true}, {402, true}, {403, true}, {404, true},
+		{401, true}, {402, true}, {403, false}, {404, true},
 		{408, true}, {429, true}, {500, true}, {503, true},
 		{200, false},
 	}
@@ -247,6 +247,14 @@ func TestShouldFailoverByStatus(t *testing.T) {
 	// A transport error carries no status and must fail over.
 	if !shouldFailover(context.Background(), errors.New("dial tcp: connection reset by peer")) {
 		t.Error("network error should fail over")
+	}
+	for _, s := range []string{"Invalid prompt", "status 403: safety policy", "status 403: forbidden", "model refused request"} {
+		if shouldFailover(context.Background(), errors.New(s)) {
+			t.Errorf("recusa indevida no fallback: %s", s)
+		}
+	}
+	if !shouldFailover(context.Background(), errors.New("status 403: billing_hard_limit_reached")) {
+		t.Error("quota precisa permitir fallback")
 	}
 }
 

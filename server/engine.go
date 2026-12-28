@@ -879,7 +879,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
-			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+			if active, err := t.Store.HasActiveIntent(); err == nil && !active && t.CompletionMode != "manual" {
+				taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+				pending, checkErr := e.m.pg.ActiveTaskSpecialistDispatches(taskNum)
+				if checkErr != nil || pending > 0 {
+					return
+				}
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 				// pause/delete/超时收尾的状态转换。
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
@@ -919,6 +924,21 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s: erro de planejamento: %v", t.ID, err)
 		case met:
 			log.Printf("[planner] task %s: objetivo considerado alcançado: %s", t.ID, reason)
+			if t.CompletionMode == "manual" {
+				log.Printf("[planner] task %s: conclusão manual configurada; mantendo tarefa aberta", t.ID)
+				break
+			}
+			if active, checkErr := t.Store.HasActiveIntent(); checkErr != nil || active {
+				log.Printf("[planner] task %s: aguardando intenções ativas antes de concluir (ativo=%v, erro=%v)", t.ID, active, checkErr)
+				break
+			}
+			if taskNum, parseErr := strconv.ParseInt(t.ID, 10, 64); parseErr == nil {
+				pending, checkErr := e.m.pg.ActiveTaskSpecialistDispatches(taskNum)
+				if checkErr != nil || pending > 0 {
+					log.Printf("[planner] task %s: aguardando especialistas antes de concluir (pendentes=%d, erro=%v)", t.ID, pending, checkErr)
+					break
+				}
+			}
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s: falha ao persistir marcação de conclusão: %v", t.ID, err)

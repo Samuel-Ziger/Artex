@@ -39,6 +39,7 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
+  completion_mode?: "automatic" | "manual";
 }
 
 export interface TaskCategory {
@@ -1204,6 +1205,7 @@ export interface AgentDetail {
   visibility: { mcp: number[]; skill: string[] };
   // 可绑定的 LLM 配置候选(供「默认模型」下拉)；当前绑定见 agent.llm_profile_id
   llm_profiles?: { id: number; name: string; model: string; is_default: boolean }[];
+  llm_routes?: { fallback_profile_ids: number[]; parallel_profile_id?: number | null };
   wrapup_prompt?: string; // 已保存的收尾提示词(空=用内置默认)
   wrapup_default?: string; // 内置默认收尾提示词(占位/恢复默认)
   wrapup_max_turns?: number; // 已保存的收尾轮数(0=用内置默认)
@@ -1214,6 +1216,19 @@ export interface AgentDetail {
   task_timeout_wrapup_default?: string;
   task_timeout_wrapup_max_turns?: number;
   task_timeout_wrapup_max_turns_default?: number;
+}
+
+export interface TaskSpecialistDispatch {
+  dispatch_id: number;
+  agent_key: string;
+  intent_id: number;
+  status: "pending" | "running" | "completed" | "failed";
+  attempts: number;
+  tool_calls: number;
+  max_requests: number;
+  error?: string;
+  result_node_id?: number;
+  conversation_id?: number;
 }
 
 // ---- MCP ----

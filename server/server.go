@@ -221,13 +221,14 @@ type provEntry struct {
 // taskID + mergeable let the drainer coalesce several event triggers (finding/goal)
 // from the SAME task into one conversation before it starts (interval fires don't merge).
 type triggeredRun struct {
-	agentKey  string
-	title     string
-	message   string // 事件正文(触发语 + 工具/入参/返回等);不含任务描述/目标头
-	taskID    int64  // source task for finding/goal triggers; 0 for interval/none
-	taskDesc  string // 任务描述(任务级,同任务相同);合并时只渲染一次
-	taskGoal  string // 任务目标(任务级,同任务相同);合并时只渲染一次
-	mergeable bool   // true for finding/goal event triggers (merge by taskID)
+	agentKey   string
+	title      string
+	message    string // 事件正文(触发语 + 工具/入参/返回等);不含任务描述/目标头
+	taskID     int64  // source task for finding/goal triggers; 0 for interval/none
+	taskDesc   string // 任务描述(任务级,同任务相同);合并时只渲染一次
+	taskGoal   string // 任务目标(任务级,同任务相同);合并时只渲染一次
+	mergeable  bool   // true for finding/goal event triggers (merge by taskID)
+	dispatchID int64  // specialist dispatch; never merged with other triggers
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
@@ -241,6 +242,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+	if m.pg != nil {
+		if err := m.pg.RecoverTaskSpecialistDispatches(); err != nil {
+			log.Printf("[specialists] falha ao recuperar despachos: %v", err)
+		}
+	}
 	tokenPath := strings.TrimSpace(os.Getenv("ARTEX_CHATGPT_AUTH_FILE"))
 	if tokenPath == "" {
 		tokenPath = filepath.Join(keyDir, "chatgpt-plan-auth.json")
@@ -670,7 +676,22 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 // config was active.
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 	ca := s.chatAgentRef()
-	if eff := s.effectiveProfileForAgent(c.AgentKey, nil); eff != nil {
+	eff := s.effectiveProfileForAgent(c.AgentKey, nil)
+	if eff == nil && s.m.pg != nil {
+		if routes, err := s.m.pg.GetAgentLLMRoutes(c.AgentKey); err == nil && len(routes.FallbackIDs) > 0 {
+			if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+				eff = &active.ID
+			}
+		}
+	}
+	if eff != nil {
+		if s.m.pg != nil {
+			if routes, err := s.m.pg.GetAgentLLMRoutes(c.AgentKey); err == nil && len(routes.FallbackIDs) > 0 {
+				if prov, cfg, ok := s.providerForProfile(*eff); ok {
+					return s.newChatAgent(s.providerForAgentRoute(c.AgentKey, *eff, prov, cfg), cfg)
+				}
+			}
+		}
 		if pa := s.chatAgentForProfile(*eff); pa != nil {
 			ca = pa
 		}
@@ -746,14 +767,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	if !ok {
 		return nil
 	}
-	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
-	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	ca.SetWebSearch(s.m.WebSearchOpts())
-	ca.SetGuard(s.chatGuard())
-	ca.SetNonStreaming(nonStreamingResolver(cfg))
-	ca.SetMaxTokens(maxTokensResolver(cfg))
-	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	ca := s.newChatAgent(s.poolForBinding(id, prov, cfg), cfg)
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -761,6 +775,18 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 		s.profChatAgents[id] = ca
 	}
 	s.profMu.Unlock()
+	return ca
+}
+
+func (s *Server) newChatAgent(prov llm.Provider, cfg agent.Config) *agent.ChatAgent {
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	ca := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetWebSearch(s.m.WebSearchOpts())
+	ca.SetGuard(s.chatGuard())
+	ca.SetNonStreaming(nonStreamingResolver(cfg))
+	ca.SetMaxTokens(maxTokensResolver(cfg))
+	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	return ca
 }
 
@@ -872,6 +898,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
 	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
+	mux.HandleFunc("POST /api/tasks/{id}/finish", s.finishTaskManually)
+	mux.HandleFunc("GET /api/tasks/{id}/specialists", s.listTaskSpecialistDispatches)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
@@ -1282,6 +1310,34 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+func (s *Server) finishTaskManually(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "tarefa não encontrada")
+		return
+	}
+	if t.CompletionMode != "manual" {
+		writeErr(w, 409, "a tarefa não usa encerramento manual")
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "tarefa indisponível")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	won, err := s.m.SetTaskStatusGuarded(t.ID, "done")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !won {
+		writeErr(w, 409, "tarefa já encerrada")
+		return
+	}
+	s.engine.cancelExec(t.ID, agent.AbortGoalMet)
+	writeJSON(w, 200, map[string]any{"id": t.ID, "status": "done"})
+}
+
 // controlIntent pauses, resumes, or cancels one local worker intent. A running
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
@@ -1620,6 +1676,7 @@ type createTaskReq struct {
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
+	CompletionMode       string   `json:"completion_mode,omitempty"`
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 }
@@ -1678,6 +1735,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
+		CompletionMode:  req.CompletionMode,
 		InterceptRules:  interceptRules,
 	})
 	if err != nil {

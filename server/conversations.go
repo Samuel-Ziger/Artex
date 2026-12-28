@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -526,9 +527,9 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) error {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	return s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
 // Register cancellation before returning 202, so an immediate stop/delete cannot
@@ -554,7 +555,7 @@ func transcriptErrorSummary(label, errMsg string) string {
 	return "(" + label + "오류: " + errMsg + ")"
 }
 
-func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) (turnErr error) {
 	defer func() {
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
@@ -604,10 +605,20 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	ca := s.resolveChatAgent(c)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason()
+		turnErr = fmt.Errorf("%s", finishReason)
 		return
 	}
 	pg := s.m.pg
 	maxTurns := s.agentMaxTurns(c.AgentKey)
+	if budget, err := pg.SpecialistRunTurnBudget(c.ID); err == nil && budget > 0 {
+		limit := budget*2 + 4
+		if limit > 64 {
+			limit = 64
+		}
+		if maxTurns == 0 || maxTurns > limit {
+			maxTurns = limit
+		}
+	}
 	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
 	webSearch := false
 	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
@@ -621,7 +632,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	var chatErr error
+	if parallelID := s.parallelProfileForAgent(c.AgentKey); parallelID > 0 {
+		chatErr = s.runParallelConversation(ctx, c, ca, parallelID, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	} else {
+		_, chatErr = ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	}
+	if err := chatErr; err != nil {
+		turnErr = err
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
@@ -631,6 +649,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		finishStatus, finishReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
+	return turnErr
 }
 
 // triggerBehavior is an agent's cached P3 trigger post-processing策略 (see the
@@ -677,6 +696,19 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 	s.triggerCfg[agentKey] = cfg
 	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable})
 	s.pumpLocked(agentKey)
+	s.queueMu.Unlock()
+}
+
+func (s *Server) StartTaskSpecialistRun(item triggeredRun) {
+	if s.m.pg == nil {
+		return
+	}
+	cfg := s.readTriggerBehavior(item.agentKey)
+	cfg.mergeMode = "none"
+	s.queueMu.Lock()
+	s.triggerCfg[item.agentKey] = cfg
+	s.triggerQ[item.agentKey] = append(s.triggerQ[item.agentKey], item)
+	s.pumpLocked(item.agentKey)
 	s.queueMu.Unlock()
 }
 
@@ -729,6 +761,12 @@ func (s *Server) runAndPump(agentKey string, item triggeredRun) {
 // Caller holds queueMu.
 func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredRun {
 	q := s.triggerQ[agentKey]
+	for _, it := range q {
+		if it.dispatchID > 0 {
+			s.triggerQ[agentKey] = q[1:]
+			return q[0]
+		}
+	}
 	if cfg.runMode == "parallel" || cfg.mergeMode == "none" {
 		s.triggerQ[agentKey] = q[1:]
 		return q[0]
@@ -874,13 +912,30 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
+			if item.dispatchID > 0 {
+				_ = s.m.pg.FailTaskSpecialistDispatch(item.dispatchID, "technical", "panic durante a execução")
+			}
+		}
+		if item.dispatchID > 0 {
+			if t, ok := s.m.Task(strconv.FormatInt(item.taskID, 10)); ok {
+				t.Notify()
+			}
 		}
 	}()
 	pg := s.m.pg
 	c, err := pg.CreateConversation(item.agentKey, firstLine(item.title, 60), nil)
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
+		if item.dispatchID > 0 {
+			_ = pg.FailTaskSpecialistDispatch(item.dispatchID, "technical", err.Error())
+		}
 		return
+	}
+	if item.dispatchID > 0 {
+		if err := pg.StartTaskSpecialistDispatch(item.dispatchID, c.ID); err != nil {
+			log.Printf("[specialists] despacho %d: %v", item.dispatchID, err)
+			return
+		}
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
@@ -890,7 +945,37 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey)
+	runErr := s.runConversationSync(c, msg, busyKey)
+	if item.dispatchID > 0 {
+		d, err := pg.TaskSpecialistDispatchByID(item.dispatchID)
+		if err != nil {
+			log.Printf("[specialists] ler despacho %d: %v", item.dispatchID, err)
+			return
+		}
+		if d.Status != "completed" {
+			kind, reason := "incomplete", "conversa encerrada sem resultado estruturado"
+			if runErr != nil {
+				kind, reason = "blocked", runErr.Error()
+				used, usedErr := pg.ConversationHasToolUse(c.ID)
+				if usedErr == nil && !used && llmpool.EligibleForFailover(context.Background(), runErr) {
+					kind = "technical"
+				}
+			}
+			if err := pg.FailTaskSpecialistDispatch(item.dispatchID, kind, reason); err != nil {
+				log.Printf("[specialists] falha no despacho %d: %v", item.dispatchID, err)
+			}
+			if kind == "technical" && d.Attempts < 2 {
+				if t, ok := s.m.Task(strconv.FormatInt(item.taskID, 10)); ok && !t.Paused && !isTerminalStatus(t.lifecycleSnapshot().Status) {
+					retry, created, err := pg.CreateTaskSpecialistDispatch(d)
+					if err == nil && created {
+						item.dispatchID = retry.ID
+						item.title = firstLine(item.title+" · nova tentativa", 60)
+						s.StartTaskSpecialistRun(item)
+					}
+				}
+			}
+		}
+	}
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

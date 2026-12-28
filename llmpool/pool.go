@@ -235,18 +235,35 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{"safeguard", "safety", "content_filter", "content policy", "policy violation", "refusal", "invalid prompt", "recusa", "política de segurança"} {
+		if strings.Contains(msg, marker) {
+			return false
+		}
+	}
 	switch code := statusOf(err); {
 	case code == 0:
-		return true // no status → transport-level failure (reset / DNS / timeout)
+		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded_error"} {
+			if strings.Contains(msg, marker) {
+				return true
+			}
+		}
+		return false
 	case code == 400:
 		return false // bad or over-long request: identical everywhere
-	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
+	case code == 403:
+		return strings.Contains(msg, "quota") || strings.Contains(msg, "billing") || strings.Contains(msg, "credit") || strings.Contains(msg, "rate limit")
+	case code == 401, code == 402, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
 	}
 	return false
 }
+
+// EligibleForFailover exposes the same conservative classification to the
+// specialist scheduler. Callers must still check that no tools ran before retry.
+func EligibleForFailover(ctx context.Context, err error) bool { return shouldFailover(ctx, err) }
 
 // isHardFailure reports whether the failure is deterministic (the profile will
 // keep failing until a human fixes it) rather than transient. Hard failures open

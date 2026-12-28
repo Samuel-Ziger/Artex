@@ -79,6 +79,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [runSecs, setRunSecs] = React.useState("600");
   // "" = 跟随(未绑定)；否则为 profile id 字符串
   const [llmProfileId, setLlmProfileId] = React.useState("");
+  const [fallbackOne, setFallbackOne] = React.useState("");
+  const [fallbackTwo, setFallbackTwo] = React.useState("");
+  const [parallelProfileId, setParallelProfileId] = React.useState("");
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
   const [webSearch, setWebSearch] = React.useState(false);
   const [interactiveShell, setInteractiveShell] = React.useState(false);
@@ -137,6 +140,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? 600));
         setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
+        setFallbackOne(d.llm_routes?.fallback_profile_ids?.[0] != null ? String(d.llm_routes.fallback_profile_ids[0]) : "");
+        setFallbackTwo(d.llm_routes?.fallback_profile_ids?.[1] != null ? String(d.llm_routes.fallback_profile_ids[1]) : "");
+        setParallelProfileId(d.llm_routes?.parallel_profile_id != null ? String(d.llm_routes.parallel_profile_id) : "");
         setLlmProfiles(d.llm_profiles ?? []);
         setWebSearch(!!d.agent?.web_search);
         setInteractiveShell(!!d.agent?.interactive_shell);
@@ -225,9 +231,12 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   async function saveConfig() {
     try {
       // 只提交本 agent 实际展示的字段，避免把未显示项(如 goals 的 max_turns)覆盖成默认。
-      const patch: Parameters<typeof api.saveAgentConfig>[1] = {
-        llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
-      };
+      const patch: Parameters<typeof api.saveAgentConfig>[1] = {};
+      if (showLLM) {
+        patch.llm_profile_id = llmProfileId === "" ? null : Number(llmProfileId);
+        patch.fallback_profile_ids = [fallbackOne, fallbackTwo].filter(Boolean).map(Number);
+        patch.parallel_profile_id = parallelProfileId ? Number(parallelProfileId) : null;
+      }
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
         patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
@@ -357,6 +366,33 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </Select>
                     <span className="text-muted-foreground max-w-md text-xs">{tr("llm.hint")}</span>
                   </div>
+                  <div className="flex flex-wrap gap-3 pt-2">
+                    {([fallbackOne, fallbackTwo] as const).map((value, index) => (
+                      <div className="grid gap-1" key={index}>
+                        <Label className="text-xs">{`Reserva ${index + 1}`}</Label>
+                        <Select value={value || "__none__"} onValueChange={(v) => (index === 0 ? setFallbackOne : setFallbackTwo)(v === "__none__" ? "" : v)}>
+                          <SelectTrigger className="h-8 w-56"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">Nenhuma</SelectItem>
+                            {llmProfiles.filter((p) => String(p.id) !== llmProfileId).map((p) => <SelectItem key={p.id} value={String(p.id)}>{p.name} ({p.model})</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ))}
+                    {detail?.agent?.role === "assistant" && (
+                      <div className="grid gap-1">
+                        <Label className="text-xs">Segunda LLM em paralelo</Label>
+                        <Select value={parallelProfileId || "__none__"} onValueChange={(v) => setParallelProfileId(v === "__none__" ? "" : v)}>
+                          <SelectTrigger className="h-8 w-64"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">Desligada</SelectItem>
+                            {llmProfiles.filter((p) => String(p.id) !== llmProfileId).map((p) => <SelectItem key={p.id} value={String(p.id)}>{p.name} ({p.model})</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">As reservas são usadas em ordem em falhas técnicas ou de cota. No modo paralelo, ambas podem usar ferramentas em sessões separadas; os resultados são comparados ao final. Use objetos de teste distintos.</p>
                 </div>
               )}
               <div className="flex flex-wrap items-end gap-3">

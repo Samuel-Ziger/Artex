@@ -154,6 +154,37 @@ func (s *Server) poolForBinding(id int64, prov llm.Provider, cfg agent.Config) l
 	return prov
 }
 
+func (s *Server) providerForAgentRoute(agentKey string, headID int64, prov llm.Provider, cfg agent.Config) llm.Provider {
+	if s.m == nil || s.m.pg == nil {
+		return prov
+	}
+	routes, err := s.m.pg.GetAgentLLMRoutes(agentKey)
+	if err != nil || len(routes.FallbackIDs) == 0 {
+		return s.poolForBinding(headID, prov, cfg)
+	}
+	head, err := s.m.pg.ProfileByID(headID)
+	if err != nil || head == nil {
+		return prov
+	}
+	members := []*llmpool.Member{{ID: headID, Name: head.Name, Model: head.Model, Format: head.Format, Rank: llmpool.RankActive, WindowTokens: cfg.CompactionWindow(), Prov: prov}}
+	for i, id := range routes.FallbackIDs {
+		if id == headID {
+			continue
+		}
+		p, err := s.m.pg.ProfileByID(id)
+		if err != nil || p == nil {
+			continue
+		}
+		if member := s.poolMember(p, llmpool.RankActive-1-i); member != nil {
+			members = append(members, member)
+		}
+	}
+	if len(members) < 2 {
+		return prov
+	}
+	return llmpool.New(members, s.llmHealth)
+}
+
 // LLMPoolMemberStatus is one chain entry as shown in the UI.
 type LLMPoolMemberStatus struct {
 	ProfileID string `json:"profile_id"`

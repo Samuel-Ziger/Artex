@@ -38,7 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import type { LLMProfile, Task } from "@/lib/types";
+import type { LLMProfile, Task, TaskSpecialistDispatch } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -215,6 +215,7 @@ function TaskDetailInner() {
   const [tab, setTab] = React.useState("sessions");
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const [specialistDispatches, setSpecialistDispatches] = React.useState<TaskSpecialistDispatch[]>([]);
   const [archiving, setArchiving] = React.useState(false);
 
   React.useEffect(() => {
@@ -223,6 +224,14 @@ function TaskDetailInner() {
       .then(setProfiles)
       .catch(() => setProfiles([]));
   }, []);
+
+  React.useEffect(() => {
+    if (!id) return;
+    const refresh = () => void api.taskSpecialistDispatches(id).then(setSpecialistDispatches).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [id]);
 
   React.useEffect(() => {
     let alive = true;
@@ -287,6 +296,16 @@ function TaskDetailInner() {
       toast.success(next ? t("control.paused") : t("control.resumed"));
     } catch (e) {
       toast.error(t("control.failed", { message: (e as Error).message }));
+    }
+  }
+
+  async function finishTask() {
+    try {
+      await api.finishTask(id);
+      toast.success("Tarefa encerrada manualmente");
+      load();
+    } catch (error) {
+      toast.error((error as Error).message);
     }
   }
 
@@ -396,8 +415,20 @@ function TaskDetailInner() {
             {controlIcon}
             {controlLabel}
           </Button>
+          {task.completion_mode === "manual" && !terminal && (
+            <Button size="sm" variant="secondary" onClick={finishTask}>Concluir tarefa</Button>
+          )}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        {specialistDispatches.length > 0 && (
+          <div className="flex flex-wrap gap-2 text-xs" aria-label="Execuções dos especialistas">
+            {specialistDispatches.slice(0, 6).map((d) => (
+              <span key={d.dispatch_id} className="rounded border px-2 py-1" title={d.error || `Intenção #${d.intent_id}`}>
+                {d.agent_key} · {({ pending: "pendente", running: "executando", completed: "concluído", failed: "falhou" } as const)[d.status]} · tentativa {d.attempts} · {d.tool_calls} ferramentas · orçamento solicitado {d.max_requests} requisições
+              </span>
+            ))}
+          </div>
+        )}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

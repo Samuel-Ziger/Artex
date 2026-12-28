@@ -85,7 +85,11 @@ func chatWorkDirSpec(workDir string) string {
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
 func chatSystem(agentKey, dataDir, workDir string) string {
-	return renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir) + langDirective(resolveOutputLang())
+	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	if specialist, ok := db.FindTaskSpecialist(agentKey); ok {
+		body += "\n\nQuando receber dispatch_id de uma tarefa, siga este contrato de despacho: " + taskSpecialistPrompt(specialist)
+	}
+	return body + chatWorkDirSpec(workDir) + langDirective(resolveOutputLang())
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.
@@ -137,6 +141,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	defer cleanup()
 	if specialistPrefix != "" {
 		allowed := func(name string) bool {
+			if isTaskSpecialist(agentKey) && (name == "get_task_specialist_context" || name == "record_task_specialist_result") {
+				return true
+			}
 			if agentKey == "pesquisa_interna" {
 				return name == specialistPrefix
 			}

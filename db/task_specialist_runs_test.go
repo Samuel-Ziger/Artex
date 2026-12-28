@@ -35,6 +35,13 @@ func TestTaskSpecialistDispatchAndGraph(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("despacho duplicado: %v %v", created, err)
 	}
+	conv, err := d.CreateConversation("logica_negocio", "teste", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTaskSpecialistDispatch(first.ID, conv.ID); err != nil {
+		t.Fatal(err)
+	}
 	result := TaskSpecialistResult{DispatchID: first.ID, Category: "A06:2025", Hypothesis: "Convite deve ser consumido uma vez", Control: "B aceitou", Variation: "C reutilizou", Expected: "C fora", Observed: "C fora", Status: "inferido", NextTest: "Verificar estado persistido", Details: json.RawMessage(`{"flow_id":"convite","regra_esperada":"uso unico"}`)}
 	stored, err := d.RecordTaskSpecialistResult("logica_negocio", result)
 	if err != nil || !stored.Created || stored.NodeID <= 0 || stored.HintID <= 0 {
@@ -48,6 +55,13 @@ func TestTaskSpecialistDispatchAndGraph(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("segundo despacho: %v %v", created, err)
 	}
+	conv2, err := d.CreateConversation("logica_negocio", "segundo teste", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTaskSpecialistDispatch(second.ID, conv2.ID); err != nil {
+		t.Fatal(err)
+	}
 	result.DispatchID = second.ID
 	duplicate, err := d.RecordTaskSpecialistResult("logica_negocio", result)
 	if err != nil || duplicate.Created || duplicate.NodeID != stored.NodeID {
@@ -56,5 +70,23 @@ func TestTaskSpecialistDispatchAndGraph(t *testing.T) {
 	_, _, err = d.CreateTaskSpecialistDispatch(TaskSpecialistDispatch{TaskID: task.ID, IntentID: intentID, AgentKey: "owasp_a01", AssetIDs: []int64{assetID + 999999}, Signal: "fora do escopo"})
 	if err == nil {
 		t.Fatal("ativo fora da tarefa aceito")
+	}
+	failure, created, err := d.CreateTaskSpecialistDispatch(TaskSpecialistDispatch{TaskID: task.ID, IntentID: intentID, AgentKey: "logica_negocio", AssetIDs: []int64{assetID}, Signal: "falha técnica no despacho"})
+	if err != nil || !created {
+		t.Fatalf("despacho para falha: %v", err)
+	}
+	conv3, err := d.CreateConversation("logica_negocio", "falha", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTaskSpecialistDispatch(failure.ID, conv3.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FailTaskSpecialistDispatch(failure.ID, "technical", "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	retried, created, err := d.CreateTaskSpecialistDispatch(TaskSpecialistDispatch{TaskID: task.ID, IntentID: intentID, AgentKey: "logica_negocio", AssetIDs: []int64{assetID}, Signal: "falha técnica no despacho"})
+	if err != nil || !created || retried.ID != failure.ID {
+		t.Fatalf("tentativa técnica: %+v %v %v", retried, created, err)
 	}
 }

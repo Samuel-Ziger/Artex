@@ -81,6 +81,7 @@ import type {
   SSTask,
   Stats,
   Task,
+  TaskSpecialistDispatch,
   TaskArchive,
   TaskArchivePage,
   TaskAssetMutation,
@@ -279,6 +280,7 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    completionMode?: "automatic" | "manual";
     interceptRules?: AssetInterceptRuleInput[];
   }) =>
     post<Task>("/tasks", {
@@ -293,6 +295,7 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
+      completion_mode: input.completionMode ?? "automatic",
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
@@ -334,6 +337,8 @@ export const api = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  finishTask: (id: string) => post<{ id: string; status: string }>(`/tasks/${id}/finish`),
+  taskSpecialistDispatches: (id: string) => get<{ items: TaskSpecialistDispatch[] }>(`/tasks/${id}/specialists`).then((r) => arr(r.items)),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
@@ -1088,6 +1093,8 @@ export const api = {
     key: string,
     patch: {
       llm_profile_id?: number | null; // number=绑定；null=解绑(跟随任务/全局)；缺省=不动
+      fallback_profile_ids?: number[];
+      parallel_profile_id?: number | null;
       max_turns?: number;
       run_seconds?: number;
       web_search?: boolean;

@@ -19,8 +19,13 @@ type TaskSpecialistDispatch struct {
 	EvidenceNodeIDs []int64 `json:"evidence_node_ids"`
 	Signal          string  `json:"signal"`
 	MaxRequests     int     `json:"max_requests"`
+	ToolCalls       int     `json:"tool_calls"`
 	Status          string  `json:"status"`
 	ResultNodeID    *int64  `json:"result_node_id,omitempty"`
+	ConversationID  *int64  `json:"conversation_id,omitempty"`
+	Attempts        int     `json:"attempts"`
+	FailureKind     string  `json:"failure_kind,omitempty"`
+	Error           string  `json:"error,omitempty"`
 }
 
 type TaskSpecialistResult struct {
@@ -42,6 +47,84 @@ type RecordedTaskSpecialistResult struct {
 	NodeID  int64 `json:"node_id"`
 	HintID  int64 `json:"hint_id,omitempty"`
 	Created bool  `json:"created"`
+}
+
+// ActiveTaskSpecialistDispatches counts work that has not returned to the graph.
+func (d *DB) ActiveTaskSpecialistDispatches(taskID int64) (int, error) {
+	var count int
+	err := d.QueryRow(`SELECT count(*) FROM task_specialist_dispatches WHERE task_id=$1 AND status IN ('pending','running')`, taskID).Scan(&count)
+	return count, err
+}
+
+func (d *DB) ListTaskSpecialistDispatches(taskID int64) ([]TaskSpecialistDispatch, error) {
+	rows, err := d.Query(`SELECT id FROM task_specialist_dispatches WHERE task_id=$1 ORDER BY created_at DESC LIMIT 100`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]TaskSpecialistDispatch, 0, len(ids))
+	for _, id := range ids {
+		v, err := d.TaskSpecialistDispatchByID(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (d *DB) StartTaskSpecialistDispatch(id, conversationID int64) error {
+	r, err := d.Exec(`UPDATE task_specialist_dispatches SET status='running',conversation_id=$2,attempts=attempts+1,started_at=now(),updated_at=now(),error='',failure_kind='' WHERE id=$1 AND status='pending'`, id, conversationID)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("despacho indisponível")
+	}
+	return nil
+}
+
+func (d *DB) ConversationHasToolUse(id int64) (bool, error) {
+	var used bool
+	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_activities WHERE conversation_id=$1 AND kind='tool_use')`, id).Scan(&used)
+	return used, err
+}
+
+func (d *DB) SpecialistRunTurnBudget(conversationID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT max_requests FROM task_specialist_dispatches WHERE conversation_id=$1 ORDER BY id DESC LIMIT 1`, conversationID).Scan(&n)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return n, err
+}
+
+func (d *DB) FailTaskSpecialistDispatch(id int64, kind, reason string) error {
+	if len(reason) > 2000 {
+		reason = reason[:2000]
+	}
+	_, err := d.Exec(`UPDATE task_specialist_dispatches SET status='failed',failure_kind=$2,error=$3,finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','running')`, id, kind, reason)
+	return err
+}
+
+func (d *DB) RecoverTaskSpecialistDispatches() error {
+	_, err := d.Exec(`UPDATE task_specialist_dispatches SET status='failed',failure_kind='interrupted',error='execução interrompida pelo reinício do ARTEX',finished_at=now(),updated_at=now() WHERE status IN ('pending','running')`)
+	return err
 }
 
 func taskSpecialistHash(parts ...string) string {
@@ -128,7 +211,7 @@ func (d *DB) CreateTaskSpecialistDispatch(in TaskSpecialistDispatch) (TaskSpecia
 	}
 	fingerprint := taskSpecialistHash(in.AgentKey, fmt.Sprint(in.AssetIDs), strings.ToLower(in.Signal))
 	err = d.QueryRow(`INSERT INTO task_specialist_dispatches(task_id,intent_id,agent_key,asset_ids,evidence_node_ids,signal,fingerprint,max_requests)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,
+VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (task_id,intent_id,agent_key,fingerprint) DO UPDATE SET status='pending',error='',failure_kind='',finished_at=NULL,updated_at=now() WHERE task_specialist_dispatches.status='failed' AND task_specialist_dispatches.attempts<2 AND task_specialist_dispatches.failure_kind IN ('technical','interrupted') RETURNING id`,
 		in.TaskID, in.IntentID, in.AgentKey, in.AssetIDs, in.EvidenceNodeIDs, in.Signal, fingerprint, in.MaxRequests).Scan(&in.ID)
 	if err == nil {
 		in.Status = "pending"
@@ -137,16 +220,16 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,
 	if err != sql.ErrNoRows {
 		return in, false, err
 	}
-	err = d.QueryRow(`SELECT id,status,result_node_id FROM task_specialist_dispatches
-WHERE task_id=$1 AND intent_id=$2 AND agent_key=$3 AND fingerprint=$4`, in.TaskID, in.IntentID, in.AgentKey, fingerprint).Scan(&in.ID, &in.Status, &in.ResultNodeID)
+	err = d.QueryRow(`SELECT id,status,result_node_id,conversation_id,attempts,failure_kind,error FROM task_specialist_dispatches
+WHERE task_id=$1 AND intent_id=$2 AND agent_key=$3 AND fingerprint=$4`, in.TaskID, in.IntentID, in.AgentKey, fingerprint).Scan(&in.ID, &in.Status, &in.ResultNodeID, &in.ConversationID, &in.Attempts, &in.FailureKind, &in.Error)
 	return in, false, err
 }
 
 func (d *DB) TaskSpecialistDispatchByID(id int64) (TaskSpecialistDispatch, error) {
 	var out TaskSpecialistDispatch
 	var assetsJSON, evidenceJSON string
-	err := d.QueryRow(`SELECT id,task_id,intent_id,agent_key,array_to_json(asset_ids)::text,array_to_json(evidence_node_ids)::text,signal,max_requests,status,result_node_id
-FROM task_specialist_dispatches WHERE id=$1`, id).Scan(&out.ID, &out.TaskID, &out.IntentID, &out.AgentKey, &assetsJSON, &evidenceJSON, &out.Signal, &out.MaxRequests, &out.Status, &out.ResultNodeID)
+	err := d.QueryRow(`SELECT d.id,d.task_id,d.intent_id,d.agent_key,array_to_json(d.asset_ids)::text,array_to_json(d.evidence_node_ids)::text,d.signal,d.max_requests,d.status,d.result_node_id,d.conversation_id,d.attempts,d.failure_kind,d.error,(SELECT count(*) FROM conversation_activities ca WHERE ca.conversation_id=d.conversation_id AND ca.kind='tool_use')
+FROM task_specialist_dispatches d WHERE d.id=$1`, id).Scan(&out.ID, &out.TaskID, &out.IntentID, &out.AgentKey, &assetsJSON, &evidenceJSON, &out.Signal, &out.MaxRequests, &out.Status, &out.ResultNodeID, &out.ConversationID, &out.Attempts, &out.FailureKind, &out.Error, &out.ToolCalls)
 	if err == nil {
 		err = json.Unmarshal([]byte(assetsJSON), &out.AssetIDs)
 	}
@@ -206,7 +289,7 @@ func (d *DB) RecordTaskSpecialistResult(agentKey string, result TaskSpecialistRe
 	if result.Status == "confirmado" && (len(result.EvidenceRefs) == 0 || strings.TrimSpace(result.Control) == "" || strings.TrimSpace(result.Expected) == "") {
 		return out, errors.New("confirmação exige controle, resultado esperado e evidência")
 	}
-	if result.Status == "confirmado" && strings.TrimSpace(result.NextTest) == "" {
+	if result.Status == "confirmado" && agentKey != "validador_independente" && strings.TrimSpace(result.NextTest) == "" {
 		return out, errors.New("confirmação exige próximo teste para validação independente")
 	}
 	if len(result.Details) == 0 {
@@ -215,6 +298,13 @@ func (d *DB) RecordTaskSpecialistResult(agentKey string, result TaskSpecialistRe
 	var details map[string]any
 	if json.Unmarshal(result.Details, &details) != nil || details == nil {
 		return out, errors.New("details deve ser objeto JSON")
+	}
+	if agentKey == "validador_independente" && result.Status == "confirmado" {
+		for _, key := range []string{"estado_antes", "estado_depois", "acoes", "evidencias"} {
+			if details[key] == nil {
+				return out, fmt.Errorf("validação confirmada exige details.%s", key)
+			}
+		}
 	}
 	tx, err := d.Begin()
 	if err != nil {
@@ -235,6 +325,23 @@ FROM task_specialist_dispatches d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1 F
 	}
 	if dispatch.AgentKey != agentKey {
 		return out, errors.New("despacho pertence a outro especialista")
+	}
+	if dispatch.Status != "running" && dispatch.Status != "completed" {
+		return out, errors.New("despacho não está em execução")
+	}
+	var sourceNodeID int64
+	if agentKey == "validador_independente" {
+		v, ok := details["source_dispatch_id"].(float64)
+		if !ok || v <= 0 || v != float64(int64(v)) {
+			return out, errors.New("validador exige details.source_dispatch_id")
+		}
+		err = tx.QueryRow(`SELECT r.node_id FROM task_specialist_results r JOIN task_specialist_dispatches d ON d.id=r.dispatch_id WHERE d.id=$1 AND d.task_id=$2 AND d.agent_key<>'validador_independente' AND r.result->>'status'='confirmado'`, int64(v), dispatch.TaskID).Scan(&sourceNodeID)
+		if err == sql.ErrNoRows {
+			return out, errors.New("resultado de origem confirmado não encontrado")
+		}
+		if err != nil {
+			return out, err
+		}
 	}
 	if dispatch.Status == "completed" {
 		if dispatch.ResultNodeID != nil {
@@ -264,6 +371,11 @@ FROM task_specialist_dispatches d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1 F
 		if _, err = tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, expID, dispatch.IntentID, RelYields, out.NodeID); err != nil {
 			return out, err
 		}
+		if sourceNodeID > 0 {
+			if _, err = tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, expID, out.NodeID, RelDerivedFrom, sourceNodeID); err != nil {
+				return out, err
+			}
+		}
 		resultJSON, _ := json.Marshal(result)
 		if _, err = tx.Exec(`INSERT INTO task_specialist_results(dispatch_id,task_id,dedupe_key,node_id,result) VALUES($1,$2,$3,$4,$5)`, dispatch.ID, dispatch.TaskID, key, out.NodeID, resultJSON); err != nil {
 			return out, err
@@ -284,7 +396,7 @@ FROM task_specialist_dispatches d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1 F
 			}
 		}
 	}
-	_, err = tx.Exec(`UPDATE task_specialist_dispatches SET status='completed',result_node_id=$2,updated_at=now() WHERE id=$1`, dispatch.ID, out.NodeID)
+	_, err = tx.Exec(`UPDATE task_specialist_dispatches SET status='completed',result_node_id=$2,finished_at=now(),updated_at=now() WHERE id=$1`, dispatch.ID, out.NodeID)
 	if err != nil {
 		return out, err
 	}

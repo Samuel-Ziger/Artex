@@ -429,7 +429,9 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		WebSearch        *bool `json:"web_search"`
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id 三态:字段缺省=不动;显式 null=解绑(跟随任务/全局);数字=绑定该 profile。
-		LLMProfileID json.RawMessage `json:"llm_profile_id"`
+		LLMProfileID       json.RawMessage `json:"llm_profile_id"`
+		FallbackProfileIDs *[]int64        `json:"fallback_profile_ids"`
+		ParallelProfileID  json.RawMessage `json:"parallel_profile_id"`
 		// P3 触发后处理策略(三者一起可选,提供任一即整体写入;未提供则不动)。
 		TriggerRunMode     *string `json:"trigger_run_mode"`
 		TriggerMergeMode   *string `json:"trigger_merge_mode"`
@@ -439,20 +441,67 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	routeChanged := req.FallbackProfileIDs != nil || req.ParallelProfileID != nil
+	var routeConfig db.AgentLLMRoutes
+	if routeChanged {
+		var routeErr error
+		routeConfig, routeErr = pg.GetAgentLLMRoutes(a.Key)
+		if routeErr != nil {
+			writeErr(w, 500, routeErr.Error())
+			return
+		}
+		if req.FallbackProfileIDs != nil {
+			routeConfig.FallbackIDs = *req.FallbackProfileIDs
+		}
+		if req.ParallelProfileID != nil {
+			if err := json.Unmarshal(req.ParallelProfileID, &routeConfig.ParallelID); err != nil {
+				writeErr(w, 400, "parallel_profile_id inválido")
+				return
+			}
+		}
+		for _, id := range routeConfig.FallbackIDs {
+			if _, ok := s.loadProfileConfig(id); !ok {
+				writeErr(w, 400, "LLM de reserva inválida")
+				return
+			}
+		}
+		if routeConfig.ParallelID != nil {
+			if _, ok := s.loadProfileConfig(*routeConfig.ParallelID); !ok {
+				writeErr(w, 400, "LLM paralela inválida")
+				return
+			}
+		}
+	}
 	profileChanged := false
+	primary := a.LLMProfileID
 	if req.LLMProfileID != nil { // key present (数字 或 null)
-		var id *int64
-		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
+		if err := json.Unmarshal(req.LLMProfileID, &primary); err != nil {
 			writeErr(w, 400, errMgmtLLMProfileIDFormat)
 			return
 		}
-		if id != nil { // 绑定:校验目标 profile 有效
-			if _, ok := s.loadProfileConfig(*id); !ok {
+		if primary != nil { // 绑定:校验目标 profile 有效
+			if _, ok := s.loadProfileConfig(*primary); !ok {
 				writeErr(w, 400, errMgmtLLMProfileInvalid)
 				return
 			}
 		}
-		if err := pg.SetAgentLLMProfile(a.Key, id); err != nil {
+	}
+	if routeChanged {
+		if err := db.ValidateAgentLLMRoutes(primary, routeConfig); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if routeConfig.ParallelID != nil && a.Role != "assistant" {
+			writeErr(w, 400, "modo paralelo disponível para agentes de conversa")
+			return
+		}
+		if err := pg.SetAgentLLMRoutes(a.Key, primary, routeConfig); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		profileChanged = true
+	} else if req.LLMProfileID != nil {
+		if err := pg.SetAgentLLMProfile(a.Key, primary); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -552,6 +601,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	// 可选 LLM 配置列表(id/name/model/是否默认),供前端渲染 "默认模型" 下拉;当前绑定见 agent.llm_profile_id。
 	profs, _ := pg.ListProfiles()
+	routes, _ := pg.GetAgentLLMRoutes(a.Key)
 	llmProfiles := make([]map[string]any, 0, len(profs))
 	for _, p := range profs {
 		llmProfiles = append(llmProfiles, map[string]any{
@@ -562,6 +612,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
 		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
+		"llm_routes":   routes,
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
 		"wrapup_default":           agent.WrapupDefault(a.Key),      // 内置默认(供占位/恢复默认)

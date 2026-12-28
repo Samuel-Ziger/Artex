@@ -14,6 +14,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -431,9 +432,7 @@ func isRetryableStreamError(err error) bool {
 			return false
 		}
 	}
-	// 其余(传输 reset/EOF/timeout、408/429/5xx、流内 error 事件如 anthropic
-	// overloaded_error 等)一律视为瞬时,允许重试。
-	return true
+	return llmpool.EligibleForFailover(context.Background(), err)
 }
 
 // CompactionWindow mirrors current()'s precedence so the context window always
@@ -455,6 +454,13 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // llm_pool_bind_fallback is on, which is what poolForBinding encodes.
 func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, bool) {
 	id := s.effectiveProfileForAgent(agentKey, nil)
+	if id == nil && s.m != nil && s.m.pg != nil {
+		if routes, err := s.m.pg.GetAgentLLMRoutes(agentKey); err == nil && len(routes.FallbackIDs) > 0 {
+			if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+				id = &active.ID
+			}
+		}
+	}
 	if id == nil {
 		return nil, agent.Config{}, false
 	}
@@ -462,7 +468,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	if !ok {
 		return nil, agent.Config{}, false
 	}
-	return s.poolForBinding(*id, prov, cfg), cfg, true
+	return s.providerForAgentRoute(agentKey, *id, prov, cfg), cfg, true
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or

@@ -513,6 +513,8 @@ CREATE TABLE IF NOT EXISTS tasks (
                      REFERENCES explorations(id) ON DELETE RESTRICT,
     status         TEXT NOT NULL DEFAULT 'created'
                      CHECK (status IN ('created','running','paused','done','failed','timeout')),
+    completion_mode TEXT NOT NULL DEFAULT 'automatic'
+                     CHECK (completion_mode IN ('automatic','manual')),
     paused         BOOLEAN NOT NULL DEFAULT false,
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
@@ -547,6 +549,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false
 -- 给 agent 开放 add_task_scope/list_untested_assets;false=全部关闭(见 task_scope.go)。
 -- 存量任务默认 true 保持原行为;company 关联(task_scope kind=company)不受此开关影响。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completion_mode TEXT NOT NULL DEFAULT 'automatic';
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
 -- task creation order. queue_mode distinguishes first bootstrap from resuming an
 -- exploration that already owns goals/history.
@@ -795,6 +798,14 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NUL
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NULL DEFAULT 5;
 -- per-agent LLM 绑定(agent 级默认模型):列自初版即在上方 CREATE 中,此 ALTER 仅为极旧库兜底(幂等)。
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS agent_llm_routes (
+    agent_key TEXT NOT NULL REFERENCES agents(key) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('fallback','parallel')),
+    position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 2),
+    profile_id BIGINT NOT NULL REFERENCES llm_profiles(id) ON DELETE CASCADE,
+    PRIMARY KEY(agent_key,mode,position),
+    UNIQUE(agent_key,mode,profile_id)
+);
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
@@ -1454,12 +1465,26 @@ CREATE TABLE IF NOT EXISTS task_specialist_dispatches (
     signal TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     max_requests INTEGER NOT NULL DEFAULT 12,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed')),
     result_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure_kind TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE(task_id,intent_id,agent_key,fingerprint)
 );
+ALTER TABLE task_specialist_dispatches DROP CONSTRAINT IF EXISTS task_specialist_dispatches_status_check;
+ALTER TABLE task_specialist_dispatches ADD CONSTRAINT task_specialist_dispatches_status_check CHECK (status IN ('pending','running','completed','failed'));
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS failure_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS error TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_task_specialist_dispatches_task ON task_specialist_dispatches(task_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS task_specialist_results (
     id BIGSERIAL PRIMARY KEY,
