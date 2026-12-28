@@ -47,6 +47,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// pentest（独立渗透 agent）默认绑：查资产 / 插资产 / 报漏洞 / 查漏洞 / 查企业。
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
+		"js_apis": {ts.listAssets(), ts.insertAssets()},
 	}
 }
 
@@ -63,7 +64,7 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest", "js_apis"}
 
 	type acc struct {
 		tool   actool.CoreTool
@@ -90,10 +91,12 @@ func BuiltinToolSeeds() []ToolSeed {
 		if defaultUnbound[k] {
 			agents = []string{} // 入目录、可手动绑，但默认不给任何 agent（存 [] 而非 null，与其它工具一致）
 		}
+		schema := a.tool.InputSchema()
+		TranslateToolSchema(schema)
 		out = append(out, ToolSeed{
 			Key:    k,
-			Desc:   a.tool.Description(),
-			Schema: a.tool.InputSchema(),
+			Desc:   TranslateToolText(a.tool.Description()),
+			Schema: schema,
 			Agents: agents,
 		})
 	}

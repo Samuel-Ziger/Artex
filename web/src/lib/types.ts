@@ -1029,7 +1029,7 @@ export interface NotificationDelivery {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "chatgpt-plan" | "codex-cli";
+  format: "openai" | "anthropic" | "openai-responses" | "chatgpt-plan" | "codex-cli" | "claude-cli" | "openrouter";
   base_url?: string;
   proxy?: string;
   model: string;

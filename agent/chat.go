@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -103,9 +104,18 @@ type chatVars struct{ DataDir, Now string }
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+	// Agentes especializados só podem chamar o MCP indicado. A restrição é aplicada
+	// ao conjunto real de ferramentas, independentemente do texto do prompt.
+	specialistPrefix := ""
+	switch agentKey {
+	case "pesquisa_interna":
+		specialistPrefix = "mcp__rag-interno__consultar_rag"
+	case "steroids":
+		specialistPrefix = "mcp__hexstrike__"
+	}
 	// gate the global web-search opts by this agent's own flag.
 	ws := c.webSearch
-	if !webSearch {
+	if !webSearch || specialistPrefix != "" {
 		ws.Enabled = false
 	}
 
@@ -119,9 +129,38 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := actool.DefaultTools()
+	if specialistPrefix != "" {
+		base = nil
+	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
+	if specialistPrefix != "" {
+		allowed := func(name string) bool {
+			if agentKey == "pesquisa_interna" {
+				return name == specialistPrefix
+			}
+			return strings.HasPrefix(name, specialistPrefix)
+		}
+		filtered := tools[:0:0]
+		for _, tool := range tools {
+			if allowed(tool.Name()) {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+		filterNames := func(names []string) []string {
+			out := names[:0:0]
+			for _, name := range names {
+				if allowed(name) {
+					out = append(out, name)
+				}
+			}
+			return out
+		}
+		def.Deferred = filterNames(def.Deferred)
+		def.GlobalNames = filterNames(def.GlobalNames)
+	}
 
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
 	opts := agentcore.Options{
@@ -132,7 +171,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
+		EnableWebFetch:  specialistPrefix == "", // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
 		WebFetchProxy:   c.proxyAddr,
 		WebFetchCACert:  c.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。

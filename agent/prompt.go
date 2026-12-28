@@ -78,6 +78,9 @@ func renderSystem(agentKey, def string, vars any) string {
 // "never emit Chinese to the user" clause is replaced by one that simply affirms
 // Chinese display and still forbids mirroring the target/material language.
 func langDirective(code string) string {
+	if code == "pt" {
+		return "\n\n**Idioma obrigatório**: escreva em Português do Brasil todos os textos destinados ao usuário, inclusive resumos de situação, fatos, relatórios, conclusões e respostas do chat. Preserve exatamente comandos, payloads, código, caminhos, URLs, parâmetros e trechos de evidência, logs, requisições e respostas. Não copie o idioma do alvo nem das fontes para os campos explicativos. Esta regra vale mesmo quando outra parte do prompt estiver em outro idioma."
+	}
 	phrase := langPhrase[code]
 	bare := langBare[code]
 	if phrase == "" || bare == "" {

@@ -101,8 +101,7 @@ type taskLLMStreamHooks struct {
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
 }
 
-// current resolves the provider this role runs on, by precedence:
-// Agent 绑定 → 任务 LLM 配置链 → 全局/环境配置。
+// current resolves a role's explicit profile, then the global default.
 // 绑定优先于任务链：某个角色被显式指定了模型，就一直跑在那个模型上；绑定不存在或
 // 构建失败时才降级到任务链，任务链为空时再降级到全局配置。
 // 返回的 profile id 只有走任务链时才非零 —— streamTaskLLM 以此判断额度错误是否
@@ -123,18 +122,6 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		sel.provider, sel.retry = prov, cfg.Retry
-		return sel, nil
-	}
-	if len(pt.LLMProfileIDs) > 0 {
-		if pt.ActiveLLMProfileID == nil {
-			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
-		}
-		sel.profileID = *pt.ActiveLLMProfileID
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
-		if !ok {
-			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
-		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -162,11 +149,6 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	}
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
-	}
-	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
-			return cfg, true
-		}
 	}
 	if _, cfg, ok := r.s.globalProvider(); ok {
 		return cfg, true
@@ -254,7 +236,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
-				log.Printf("[task-llm] task %s 非流式调用失败,%v 后同 provider 重试 (%d/%d): %v",
+				log.Printf("[task-llm] task %s chamada não-streaming falhou, %v depois nova tentativa com mesmo provider (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
 				if sleepCtx(ctx, backoff) {
 					break // 退避期间 ctx 取消 → 停止重试
@@ -328,7 +310,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				if streamErr != nil && !committed && ctx.Err() == nil &&
 					attempt < retries && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
-					log.Printf("[task-llm] task %s 提交前流失败,%v 后同 provider 重试 (%d/%d): %v",
+					log.Printf("[task-llm] task %s falha no stream antes de submeter, %v depois nova tentativa com mesmo provider (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
 					if sleepCtx(ctx, backoff) {
 						break // 退避期间 ctx 取消 → 停止重试
@@ -457,33 +439,10 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
+	if _, cfg, ok := r.s.globalProvider(); ok {
+		return cfg.CompactionWindow()
 	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	if len(chain) == 0 {
-		if _, cfg, ok := r.s.globalProvider(); ok {
-			return cfg.CompactionWindow()
-		}
-		return (agent.Config{}).CompactionWindow()
-	}
-	minimum := 0
-	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
-			window := cfg.CompactionWindow()
-			if minimum == 0 || window < minimum {
-				minimum = window
-			}
-		}
-	}
-	if minimum == 0 {
-		return (agent.Config{}).CompactionWindow()
-	}
-	return minimum
+	return (agent.Config{}).CompactionWindow()
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -523,15 +482,7 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	if t == nil || len(agentKeys) == 0 {
 		return false
 	}
-	state := t.llmStateSnapshot()
-	unboundReady := false
-	if len(state.ProfileIDs) > 0 {
-		if state.ActiveID != nil {
-			_, _, unboundReady = s.providerForProfile(*state.ActiveID)
-		}
-	} else {
-		_, _, unboundReady = s.globalProvider()
-	}
+	_, _, unboundReady := s.globalProvider()
 	for _, key := range agentKeys {
 		if _, _, ok := s.agentBindingProvider(key); ok {
 			continue

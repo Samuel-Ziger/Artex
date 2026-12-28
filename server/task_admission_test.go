@@ -566,13 +566,13 @@ func TestTaskLLMResolutionRejectsInvalidExplicitProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Available || got.Source != "task_chain" || got.ProfileID == nil || *got.ProfileID != profileID {
-		t.Fatalf("resolution=%+v, want unavailable explicit task profile", got)
+	if got.Source == "task_chain" || (got.ProfileID != nil && *got.ProfileID == profileID) {
+		t.Fatalf("resolution=%+v, unbound agent must ignore the task profile", got)
 	}
 }
 
-// An Agent binding outranks the task's LLM chain; roles left unbound keep using
-// the chain, so binding one role does not move the others off it.
+// Explicit agent bindings override the global default; task chains do not
+// determine the provider of unbound roles.
 func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -616,8 +616,8 @@ func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source != "task_chain" || got.Model != "chain-model" {
-		t.Fatalf("resolution=%+v, want the task chain while no binding exists", got)
+	if got.Source == "task_chain" || got.Model == "chain-model" {
+		t.Fatalf("resolution=%+v, unbound role must use the global default", got)
 	}
 
 	if err := m.pg.SetAgentLLMProfile("worker", &boundID); err != nil {
@@ -635,8 +635,8 @@ func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source != "task_chain" || got.Model != "chain-model" {
-		t.Fatalf("resolution=%+v, want an unbound role to keep using the task chain", got)
+	if got.Source == "task_chain" || got.Model == "chain-model" {
+		t.Fatalf("resolution=%+v, unbound role must use the global default", got)
 	}
 }
 

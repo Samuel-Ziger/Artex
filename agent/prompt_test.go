@@ -38,7 +38,7 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	if !strings.HasPrefix(got, "PLANNER 拿下X") {
 		t.Fatalf("plannerSystem body not honored: %q", got)
 	}
-	if !strings.Contains(got, "中间产物输出规约") || !strings.Contains(got, "/data") {
+	if !strings.Contains(got, "Arquivos intermediários") || !strings.Contains(got, "/data") {
 		t.Fatalf("plannerSystem missing code-owned artifact tail: %q", got)
 	}
 
@@ -60,7 +60,7 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	if strings.Contains(recording, "traffic_refs") {
 		t.Fatalf("worker bypassed shared optional evidence policy: %q", recording)
 	}
-	if !strings.Contains(recording, "中间产物输出规约") {
+	if !strings.Contains(recording, "Arquivos intermediários") {
 		t.Fatalf("worker missing artifact tail: %q", recording)
 	}
 	// Egress proxy set but capture OFF (no CA): the ProxyAddr template branch still
@@ -105,6 +105,12 @@ func TestLangDirectiveLocalized(t *testing.T) {
 		dir := langDirective(code)
 		if !strings.Contains(dir, langMarker[code]) {
 			t.Fatalf("%s: langDirective must name the display language (%q), got %q", code, langMarker[code], dir)
+		}
+		if code == "pt" {
+			if !strings.Contains(dir, "payload") || !strings.Contains(dir, "Preserve exatamente") || !strings.Contains(dir, "resumos de situação") || !strings.Contains(dir, "Não copie o idioma do alvo") {
+				t.Fatalf("pt: diretiva de idioma incompleta: %q", dir)
+			}
+			continue
 		}
 		if !strings.Contains(dir, "payload") || !strings.Contains(dir, "原样逐字保留") {
 			t.Fatalf("%s: langDirective must keep commands/payloads verbatim, got %q", code, dir)

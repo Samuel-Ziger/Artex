@@ -3460,7 +3460,8 @@
         "saveFailed": "Error al guardar: {msg}"
       },
       "formatChatGPTPlan": "ChatGPT plan (OAuth)",
-      "formatCodexCLI": "Codex CLI (Sol · Daybreak Blue)"
+      "formatCodexCLI": "Codex CLI (Sol · Daybreak Blue)",
+      "formatClaudeCLI": "Claude Code (tu cuenta)"
     },
     "retryLayer": {
       "connect": {

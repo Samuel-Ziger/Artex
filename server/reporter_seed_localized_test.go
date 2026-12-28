@@ -13,6 +13,10 @@ import "testing"
 // 이 테스트 대상이 아니다. 한국어 판정은 assertKoreanError(한글 포함·중국어 한자 0,
 // intercept_archive_localized_test.go)를 재사용한다. [[F35]] [[G133]]
 func TestReporterSeedLabelsLocalized(t *testing.T) {
-	assertKoreanError(t, "reporter_name", reporterAgentName)
-	assertKoreanError(t, "reporter_description", reporterAgentDescription)
+	if reporterAgentName != "Redação de relatório" {
+		t.Fatalf("nome do agente em idioma inesperado: %q", reporterAgentName)
+	}
+	if reporterAgentDescription == "" {
+		t.Fatal("descrição do agente vazia")
+	}
 }

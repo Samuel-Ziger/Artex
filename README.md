@@ -23,7 +23,7 @@ Português · [한국어](README.ko.md) · [中文](README.zh.md) · [Español](
 
 O ARTEX coordena agentes baseados em modelos de linguagem para **dividir objetivos, usar ferramentas e registrar ativos, fatos e vulnerabilidades em grafos**. O backend em Go pode incorporar a interface Next.js em um único executável. O PostgreSQL armazena os dados da aplicação.
 
-Esta edição deriva do projeto chinês [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), distribuído sob AGPL-3.0. As instruções internas usadas no raciocínio dos agentes permanecem no idioma original; a interface, os relatórios, os resumos e as respostas ao usuário seguem o idioma selecionado.
+Esta edição deriva do projeto [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), distribuído sob AGPL-3.0. Os prompts padrão dos agentes, a interface, os relatórios e as respostas foram adaptados para português do Brasil. Evidências e trechos técnicos preservam o texto original.
 
 ## Índice
 
@@ -41,6 +41,8 @@ Esta edição deriva do projeto chinês [Autumn-27/ARTEX](https://github.com/Aut
 - **Saída em vários idiomas:** português do Brasil por padrão, com cinco outros idiomas selecionáveis. Comandos, URLs, código e logs brutos mantêm sua forma original para preservar as evidências.
 - **Provedores de modelo:** chaves de API, endpoints compatíveis com OpenAI e conexão de um plano ChatGPT elegível por OAuth. Consulte o [guia de integração com o plano ChatGPT](docs/chatgpt-plan-integration.md).
 - **Codex CLI para modelos Sol:** o provedor `codex-cli` usa a instalação local do Codex, permite o nível de esforço `ultra` e solicita Daybreak Blue nas execuções dos agentes. A disponibilidade efetiva depende da conta e do Codex CLI instalados. As skills e os servidores MCP configurados no Codex podem ser consultados por ele; as ferramentas do ARTEX continuam sendo executadas e registradas pelo ARTEX.
+- **Claude Code e OpenRouter:** perfis `claude-cli` usam a sessão autenticada do Claude Code, com seleção de Mythos 5, Opus 5 e Sonnet 5. O acesso a recursos de segurança depende da conta Anthropic. Perfis `openrouter` aceitam chave, URL e identificador de modelo configurados na interface.
+- **RAG e HexStrike:** o Compose inicia serviços isolados para o RAG local, em modo somente leitura, e para o HexStrike. Os agentes Pesquisa Interna e Steroids recebem apenas o MCP correspondente.
 - **Observabilidade e defesa:** grafos de ativos e exploração, histórico das etapas, guia de defesa, regras de detecção e indicadores.
 
 ## Capturas de tela
@@ -68,18 +70,24 @@ As capturas da interface original em chinês estão no [README em chinês](READM
 
 ### Opção 1: Docker Compose
 
-Requisitos: Docker e Docker Compose. O Compose inicia o PostgreSQL e baixa a imagem `ghcr.io/jiwoochris/artex-global` indicada em [`docker-compose.yml`](docker-compose.yml). **Essa imagem é publicada por outro projeto e pode não conter as alterações deste repositório**, incluindo o provedor Codex CLI. Para usar esses recursos, siga a compilação local abaixo ou publique uma imagem construída a partir deste código.
+Requisitos: Docker, Docker Compose, Go, Node.js/npm e os arquivos do RAG em `ARTEX_RAG_PATH`. O Compose compila imagens locais para ARTEX, RAG e HexStrike. Gere a interface e o binário Linux antes da primeira subida:
 
 ```bash
 git clone https://github.com/Samuel-Ziger/Artex.git
 cd Artex
 cp .env.example .env
-# Defina POSTGRES_PASSWORD no arquivo .env.
+# Defina uma senha forte em POSTGRES_PASSWORD e confira ARTEX_RAG_PATH no .env.
+cd web && npm ci && npm run build:static && cd ..
+mkdir -p server/webui/dist dist/amd64
+cp -a web/out/. server/webui/dist/
+CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
 docker compose up -d
 docker compose logs artex
 ```
 
 Abra `http://localhost:8787`. Na primeira visita, crie a senha do administrador em `/setup` usando o token mostrado nos logs (`docker compose logs artex`). O serviço escuta apenas em `127.0.0.1` por padrão. As pastas `./data`, `./skills` e `./.secrets` ficam no host e persistem quando o contêiner é recriado.
+
+O Compose usa um PostgreSQL próprio no volume `pgdata`. Se você já usa um banco PostgreSQL externo com tarefas, ajuste a conexão antes de substituir a instalação atual; não inicie uma segunda instância do ARTEX sobre o mesmo banco. A pasta do RAG é montada somente para leitura em `/opt/rag`, e seu MCP fica acessível apenas na rede privada do Compose.
 
 ### Opção 2: compilar este código
 
@@ -96,6 +104,12 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 O `npm ci` precisa instalar as dependências de desenvolvimento. Se `NODE_ENV=production` estiver definido, use `npm ci --include=dev`. O `start.sh` (`start.bat` no Windows) supervisiona o processo e oferece suporte à atualização pela interface. A aplicação fica em `http://localhost:8787`.
 
 Para usar **Sol, Ultra e Daybreak** com esta compilação, instale o Codex CLI na máquina que executa o ARTEX e faça login com a mesma conta de sistema operacional do serviço. Em **Sistema → LLM**, crie um perfil no formato **Codex CLI (Sol · Daybreak Blue)**, escolha um modelo Sol disponível, defina o esforço `ultra`, teste a conexão e ative o perfil. O ARTEX aceita `gpt-6-sol` e `gpt-5.6-sol` nesse provedor; a execução solicita Daybreak Blue ao Codex CLI. Os MCPs e as skills devem estar configurados para essa mesma instalação do Codex.
+
+Para usar **Claude Code**, autentique o CLI com a conta que executa o serviço e crie perfis `claude-cli` em **Sistema → LLM**. Selecione Mythos 5, Opus 5 ou Sonnet 5 e teste cada perfil. O ARTEX não altera a elegibilidade de acesso de segurança da conta Anthropic. Para **OpenRouter**, crie um perfil `openrouter`, informe a chave e o identificador exato do modelo desejado. Agentes sem perfil vinculado usam o perfil global padrão.
+
+Na instalação local, o ARTEX cadastra `rag-interno` como MCP stdio quando encontra `mcp_server.py` no caminho do RAG. O script `rag/run_mcp.sh` usa a `.venv` desse projeto. O MCP `hexstrike` usa `hexstrike/run_mcp.sh`; com `ARTEX_HEXSTRIKE_AUTO_START=1`, `start.sh` inicia também o servidor HexStrike em `127.0.0.1:8888`.
+
+O agente **JS e APIs** usa as skills `api-recon` para mapear rotas e chamadas e `js-api-tests` para verificar hipóteses de segurança com evidências. Ele recebe as ferramentas de inventário de ativos e o MCP `browser` ativado por padrão. Na execução local, instale `@playwright/mcp` e o Chromium do Playwright com `npm install -g @playwright/mcp playwright && playwright install chromium`; a imagem do Compose já inclui ambos. O agente usa a LLM global quando não houver perfil próprio vinculado. Como conversa independente, ele entrega vulnerabilidades confirmadas no resumo; o registro no grafo exige uma tarefa com contexto.
 
 ## Configuração
 
@@ -119,7 +133,7 @@ Um plano ChatGPT elegível pode ser conectado por **Sistema → LLM → Continua
 
 ### Idioma e agentes
 
-O idioma de exibição é escolhido nas configurações da interface. O ARTEX acrescenta uma instrução de idioma (`langDirective` em `agent/prompt.go`) às mensagens de sistema dos agentes, sem traduzir as instruções internas de raciocínio. A consistência da saída depende do modelo e do contexto; termos técnicos e evidências podem continuar no idioma original. O número de workers por tarefa pode ser ajustado nas configurações do sistema; o padrão é 3.
+O idioma de exibição é escolhido nas configurações da interface. O ARTEX acrescenta uma instrução de idioma (`langDirective` em `agent/prompt.go`) às mensagens de sistema dos agentes. Prompts padrão e mensagens de interface estão em português do Brasil; termos técnicos e evidências podem continuar no idioma original. O número de workers por tarefa pode ser ajustado nas configurações do sistema; o padrão é 3.
 
 Modelos com canal de raciocínio podem consumir muitos tokens antes de produzir a resposta. Em perfis com limite de saída configurável, aumente `max_tokens` quando a resposta vier vazia. Alguns endpoints compatíveis com OpenAI rejeitam limites maiores que os aceitos pelo próprio modelo; nesse caso, ajuste o limite no perfil LLM.
 

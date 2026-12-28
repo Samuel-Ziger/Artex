@@ -87,6 +87,8 @@ type Config struct {
 	// CodexCLI runs the local Codex session so Sol can use Daybreak Blue, Ultra,
 	// the user's configured MCP servers, and installed skills.
 	CodexCLI    bool
+	ClaudeCLI   bool
+	OpenRouter  bool
 	TokenSource BearerTokenSource
 }
 
@@ -163,6 +165,7 @@ func FromEnv() (Config, bool) {
 	prov := os.Getenv("ARTEX_LLM_PROVIDER")
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
+	openRouterKey := os.Getenv("OPENROUTER_API_KEY")
 
 	if prov == "" {
 		switch {
@@ -170,6 +173,8 @@ func FromEnv() (Config, bool) {
 			prov = "anthropic"
 		case oaiKey != "":
 			prov = "openai"
+		case openRouterKey != "":
+			prov = "openrouter"
 		default:
 			return Config{}, false
 		}
@@ -188,6 +193,14 @@ func FromEnv() (Config, bool) {
 		c.APIKey = oaiKey
 		if c.Model == "" {
 			c.Model = "gpt-4o"
+		}
+	case "openrouter":
+		c.Format, c.OpenRouter, c.APIKey = llm.FormatOpenAI, true, openRouterKey
+		if c.BaseURL == "" {
+			c.BaseURL = "https://openrouter.ai/api/v1"
+		}
+		if c.Model == "" {
+			c.Model = "openrouter/auto"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -228,6 +241,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}
+	case "openrouter":
+		c.Format = llm.FormatOpenAI
+		c.OpenRouter = true
+		if c.BaseURL == "" {
+			c.BaseURL = "https://openrouter.ai/api/v1"
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.Model == "" {
+			c.Model = "openrouter/auto"
+		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
 		// provider appends "/responses"; tolerate a full endpoint URL.
@@ -250,6 +273,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 			c.Model = "gpt-6-sol"
 		}
 		c.ReasoningEffort = "ultra"
+	case "claude-cli":
+		c.ClaudeCLI = true
+		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
+		if c.Model == "" {
+			c.Model = "sonnet"
+		}
+		c.ReasoningEffort = "high"
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -273,8 +303,14 @@ func isFalsy(s string) bool {
 
 // Provider returns the short provider name ("anthropic"/"openai").
 func (c Config) Provider() string {
+	if c.OpenRouter {
+		return "openrouter"
+	}
 	if c.CodexCLI {
 		return "codex-cli"
+	}
+	if c.ClaudeCLI {
+		return "claude-cli"
 	}
 	if c.ChatGPTPlan {
 		return "chatgpt-plan"
@@ -294,6 +330,9 @@ func (c Config) Provider() string {
 func (c Config) NewProvider() (llm.Provider, error) {
 	if c.CodexCLI {
 		return newCodexCLIProvider(c)
+	}
+	if c.ClaudeCLI {
+		return newClaudeCLIProvider(c)
 	}
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey)
 	if err != nil {

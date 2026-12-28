@@ -3460,7 +3460,8 @@
         "saveFailed": "Falha ao salvar: {msg}"
       },
       "formatChatGPTPlan": "Plano ChatGPT (OAuth)",
-      "formatCodexCLI": "Codex CLI (Sol · Daybreak Blue)"
+      "formatCodexCLI": "Codex CLI (Sol · Daybreak Blue)",
+      "formatClaudeCLI": "Claude Code (sua conta)"
     },
     "retryLayer": {
       "connect": {
@@ -3806,6 +3807,18 @@
     "retester": {
       "name": "Reteste de vulnerabilidade",
       "description": "Iniciado manualmente na visualização de detalhes de uma constatação; consulta as evidências originais e salva uma conclusão independente do reteste."
+    },
+    "pesquisa_interna": {
+      "name": "Pesquisa Interna",
+      "description": "Consulta o RAG interno e devolve somente os resultados encontrados, com as fontes."
+    },
+    "steroids": {
+      "name": "Steroids",
+      "description": "Seleciona e executa a ferramenta adequada do HexStrike e devolve o resultado real."
+    },
+    "js_apis": {
+      "name": "JS e APIs",
+      "description": "Mapeia aplicações JavaScript e APIs com api-recon e faz testes de segurança reproduzíveis."
     }
   },
   "layoutControls": {

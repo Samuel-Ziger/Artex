@@ -21,13 +21,45 @@ set -u
 cd "$(dirname "$0")" || exit 1
 
 BIN=./artex
-[ -x "$BIN" ] || { echo "[artex] 실행 파일을 찾을 수 없습니다: $BIN" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "[artex] Executável não encontrado: $BIN" >&2; exit 1; }
 
 RESTART_CODE=75
 MAX_DELAY=60
 
 child=0
 stopping=0
+hexstrike_child=0
+
+start_hexstrike() {
+	[ "${ARTEX_HEXSTRIKE_AUTO_START:-0}" = "1" ] || return 0
+	if [ -x ./hexstrike/.venv/bin/python ]; then
+		python=./hexstrike/.venv/bin/python
+	else
+		python=python3
+	fi
+	"$python" -u ./hexstrike/hexstrike_server.py &
+	hexstrike_child=$!
+	i=0
+	while [ "$i" -lt 30 ]; do
+		if curl -fsS --max-time 1 http://127.0.0.1:8888/ready >/dev/null 2>&1; then
+			echo "[artex] HexStrike iniciado em 127.0.0.1:8888"
+			return 0
+		fi
+		if ! kill -0 "$hexstrike_child" 2>/dev/null; then
+			wait "$hexstrike_child" || true
+			echo "[artex] HexStrike encerrou durante a inicialização" >&2
+			return 1
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	echo "[artex] HexStrike não respondeu em 30 segundos" >&2
+	kill -TERM "$hexstrike_child" 2>/dev/null || true
+	wait "$hexstrike_child" || true
+	return 1
+}
+
+start_hexstrike || exit 1
 
 # artex 본체로 중지 신호를 전달합니다.
 #
@@ -38,6 +70,9 @@ forward() {
 	stopping=1
 	if [ "$child" -ne 0 ]; then
 		kill -TERM "$child" 2>/dev/null || true
+	fi
+	if [ "$hexstrike_child" -ne 0 ]; then
+		kill -TERM "$hexstrike_child" 2>/dev/null || true
 	fi
 }
 trap forward INT TERM
@@ -56,27 +91,34 @@ while :; do
 		code=$?
 	fi
 	child=0
+	if [ "$hexstrike_child" -ne 0 ]; then
+		kill -TERM "$hexstrike_child" 2>/dev/null || true
+		wait "$hexstrike_child" 2>/dev/null || true
+		hexstrike_child=0
+	fi
 
 	if [ "$stopping" -eq 1 ]; then
-		echo "[artex] 중지되었습니다"
+		echo "[artex] Serviço encerrado"
 		exit 0
 	fi
 
 	case "$code" in
 		0)
-			echo "[artex] 정상 종료"
+			echo "[artex] Encerramento normal"
 			exit 0
 			;;
 		"$RESTART_CODE")
 			# 업데이트/롤백이 준비되었습니다. 다시 실행하면 artex 가 기동 시 버전 교체를 완료합니다(selfupdate.Bootstrap 참조).
-			echo "[artex] 재시작 요청(새 버전 적용)…"
+			echo "[artex] Reinicialização solicitada para aplicar a nova versão…"
 			delay=1
+			start_hexstrike || exit 1
 			;;
 		*)
-			echo "[artex] 비정상 종료 (code=$code), ${delay}s 후 재시작" >&2
+			echo "[artex] Encerramento inesperado (código=$code); reiniciando em ${delay}s" >&2
 			sleep "$delay"
 			delay=$((delay * 2))
 			[ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY
+			start_hexstrike || exit 1
 			;;
 	esac
 done

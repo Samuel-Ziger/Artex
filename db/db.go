@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -190,28 +191,31 @@ func intp(v int) *int { return &v }
 // 注：planner/worker/mainagent/auto 的交互式 shell 默认由下方 interactive_shell_default_v1
 // 块统一置 true（尊重后续 toggle）；这里的 interactiveShell 只给需要「建行即默认开」的新 agent。
 var builtinAgents = []builtinAgent{
-	{"goals", "目标拆解", "goals", "把渗透任务目标拆解成若干独立、可验证的子目标。", []promptVar{
-		{"EngagementDescription", "任务描述（测试对象/背景）", "测试 example.com 站点", "exploration"},
+	{"goals", "Decomposição de objetivos", "goals", "Divide o objetivo do teste em resultados independentes e verificáveis.", []promptVar{
+		{"EngagementDescription", "Descrição da tarefa (alvo e contexto)", "Testar o site example.com", "exploration"},
 		// Now 是全局 runtime 变量(见 server.globalPromptVars),不再在各 agent 目录里
 		// 重复定义,否则 withGlobalVars 追加时会与全局项撞名。
 	}, false, nil},
-	{"planner", "规划", "planner", "读取态势、判定目标，只在确有未覆盖的新方向时补充探索意图（每任务一个规划循环）。", []promptVar{
-		{"Goal", "任务总目标", "拿下 example.com 的管理员权限", "exploration"},
-		{"AssetSummary", "资产计数/类型分布摘要(可选)", "domain:3 ip:5 site:2", "distilled"},
+	{"planner", "Planejamento", "planner", "Analisa o estado da tarefa e cria intenções apenas para direções ainda não cobertas.", []promptVar{
+		{"Goal", "Objetivo geral da tarefa", "Verificar o acesso administrativo de example.com", "exploration"},
+		{"AssetSummary", "Resumo dos ativos por tipo (opcional)", "domain:3 ip:5 site:2", "distilled"},
 	}, false, nil},
-	{"mainagent", "主", "main", "人机接口：观察进展，把人的意图落成 hint 或高优先级意图。", []promptVar{
-		{"Goal", "当前任务目标", "拿下 example.com 的管理员权限", "exploration"},
-		{"AssetSummary", "开局态势摘要(可选)", "domain:3 ip:5", "distilled"},
-		{"FindingsSummary", "已确认漏洞摘要(可选)", "high:1 medium:2", "distilled"},
+	{"mainagent", "Principal", "main", "Acompanha o progresso e transforma pedidos da pessoa operadora em ações na tarefa.", []promptVar{
+		{"Goal", "Objetivo atual da tarefa", "Verificar o acesso administrativo de example.com", "exploration"},
+		{"AssetSummary", "Resumo inicial dos ativos (opcional)", "domain:3 ip:5", "distilled"},
+		{"FindingsSummary", "Resumo das vulnerabilidades confirmadas (opcional)", "high:1 medium:2", "distilled"},
 	}, false, nil},
-	{"worker", "执行", "worker", "领取一条意图执行，把发现的事实/漏洞写回知识图谱后停止。", []promptVar{
-		{"ProxyAddr", "记录代理地址(驱动 if 双文案)", "127.0.0.1:8080", "runtime"},
-		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
+	{"worker", "Execução", "worker", "Executa uma intenção e registra fatos ou vulnerabilidades confirmadas no grafo.", []promptVar{
+		{"ProxyAddr", "Endereço do proxy de captura", "127.0.0.1:8080", "runtime"},
+		{"WorkerName", "Identificador do worker (opcional)", "worker-1", "runtime"},
 	}, false, nil},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
-	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
+	{"auto", "Automático", "assistant", "Assistente de operações da plataforma: gerencia tarefas, ativos, skills, ferramentas e MCPs.", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
-	{"pentest", "渗透测试", "assistant", "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。", nil, true, intp(0)},
+	{"pentest", "Teste de invasão", "assistant", "Agente independente que planeja, executa, verifica e conclui um teste de segurança autorizado.", nil, true, intp(0)},
+	{"pesquisa_interna", "Pesquisa Interna", "assistant", "Consulta o RAG interno e devolve somente o que encontrou, com as fontes.", nil, false, nil},
+	{"steroids", "Steroids", "assistant", "Escolhe e executa ferramentas do HexStrike dentro do escopo autorizado e devolve o resultado real.", nil, false, nil},
+	{"js_apis", "JS e APIs", "assistant", "Mapeia aplicações JavaScript e APIs com api-recon e verifica fluxos, controles e vulnerabilidades com testes reproduzíveis.", nil, false, nil},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
@@ -253,17 +257,65 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
 	}
-	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (用户
-	// 需要时自行启用), no proxy by default. The traffic-capture toggle injects/strips
+	// Seed the built-in browser (Playwright) MCP once. The traffic-capture toggle injects/strips
 	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
 	// Insert only if absent so we never clobber user edits (args/env/enabled/
 	// visibility) on restart.
 	if _, err := d.Exec(`
 INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
-VALUES ('browser', 'stdio', 'npx', $1, '{}', false)
-ON CONFLICT (name) DO NOTHING`,
-		`["@playwright/mcp","--headless"]`); err != nil {
+VALUES ('browser', 'stdio', './browser/run_mcp.sh', '[]', '{}', true)
+ON CONFLICT (name) DO NOTHING`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
+	}
+	// Atualiza só a configuração original do navegador. Configurações editadas
+	// pela pessoa usuária permanecem intactas.
+	if _, err := d.Exec(`UPDATE mcp_servers SET command='./browser/run_mcp.sh', args='[]'::jsonb
+WHERE name='browser' AND command='npx' AND args='["@playwright/mcp","--headless"]'::jsonb`); err != nil {
+		return fmt.Errorf("atualizar inicializador do navegador: %w", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
+VALUES ('hexstrike', 'stdio', './hexstrike/run_mcp.sh', '[]', '{}', true)
+ON CONFLICT (name) DO NOTHING`); err != nil {
+		return fmt.Errorf("registrar MCP HexStrike: %w", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO agent_visibility(agent_id, resource_kind, resource_id, enabled)
+SELECT a.id, 'mcp', m.id, true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='steroids' AND m.name='hexstrike'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular HexStrike ao agente Steroids: %w", err)
+	}
+	ragURL := strings.TrimSpace(os.Getenv("ARTEX_RAG_MCP_URL"))
+	if ragURL != "" {
+		if _, err := d.Exec(`INSERT INTO mcp_servers(name,transport,url,args,env,enabled)
+VALUES ('rag-interno','http',$1,'[]','{}',true) ON CONFLICT (name) DO NOTHING`, ragURL); err != nil {
+			return fmt.Errorf("registrar MCP do RAG: %w", err)
+		}
+	} else {
+		_, pathErr := os.Stat("/home/client01/Área de trabalho/Explorações/_rag/mcp_server.py")
+		if _, err := d.Exec(`INSERT INTO mcp_servers(name,transport,command,args,env,enabled)
+VALUES ('rag-interno','stdio','./rag/run_mcp.sh','[]','{}',$1) ON CONFLICT (name) DO NOTHING`, pathErr == nil); err != nil {
+			return fmt.Errorf("registrar MCP do RAG: %w", err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='pesquisa_interna' AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG ao agente Pesquisa Interna: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='js_apis' AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador ao agente JS e APIs: %w", err)
+	}
+	if v, _, _ := d.GetSetting("js_apis_browser_default_v1"); v != "done" {
+		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser'`); err != nil {
+			return fmt.Errorf("ativar navegador do agente JS e APIs: %w", err)
+		}
+		_ = d.SetSetting("js_apis_browser_default_v1", "done")
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
@@ -323,7 +375,8 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest", "worker"},
+	"api-recon":    {"auto", "pentest", "worker", "js_apis"},
+	"js-api-tests": {"js_apis"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

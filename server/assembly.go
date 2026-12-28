@@ -85,13 +85,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 				cl, err := connectMCP(ctx, m)
 				if err != nil {
-					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
+					log.Printf("[mcp] falha na conexão com %s: %v", m.Name, err)
 					continue
 				}
 				closers = append(closers, cl)
 				ts, err := cl.Tools(ctx)
 				if err != nil {
-					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
+					log.Printf("[mcp] falha em %s tools/list: %v", m.Name, err)
 					continue
 				}
 				for _, t := range ts {
@@ -192,14 +192,29 @@ func idSet(ids []int64) map[int64]bool {
 // any version exists), so the DB becomes the authoritative editable source while
 // user edits survive restarts. Runs after seedBuiltins has created the agent rows.
 func seedPrompts(pg *db.DB) {
+	_, _ = pg.Exec(`UPDATE agents SET name='Redação de relatório',
+description='Redige o relatório de uma vulnerabilidade confirmada com base nas evidências e no histórico da execução.'
+WHERE key='reporter' AND name IN ('보고서 작성','漏洞报告撰写')`)
+	_, _ = pg.Exec(`UPDATE agents SET name='Reteste de vulnerabilidade',
+description='Iniciado na tela de vulnerabilidade, consulta as evidências originais e salva uma conclusão independente.'
+WHERE key='retester' AND name IN ('漏洞复测','취약점 재검증')`)
 	for key, tmpl := range agent.BuiltinPromptSeeds() {
 		a, err := pg.GetAgentByKey(key)
 		if err != nil || a == nil {
-			log.Printf("[prompts] seed %s 跳过: agent 不存在 (%v)", key, err)
+			log.Printf("[prompts] seed %s ignorado: agent não existe (%v)", key, err)
 			continue
 		}
 		if err := pg.SeedPromptIfEmpty(a.ID, tmpl); err != nil {
-			log.Printf("[prompts] seed %s 失败: %v", key, err)
+			log.Printf("[prompts] falha no seed %s: %v", key, err)
+		}
+	}
+	for key, tmpl := range agent.PortuguesePromptSeeds() {
+		a, err := pg.GetAgentByKey(key)
+		if err != nil || a == nil {
+			continue
+		}
+		if err := pg.TranslateSystemPrompt(a.ID, tmpl); err != nil {
+			log.Printf("[prompts] falha ao traduzir o agente %s: %v", key, err)
 		}
 	}
 }
@@ -218,7 +233,42 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		schema, _ := json.Marshal(s.Schema)
 		agents, _ := json.Marshal(s.Agents)
 		if err := pg.SeedTool(s.Key, s.Desc, schema, agents); err != nil {
-			log.Printf("[tools] seed %s 失败: %v", s.Key, err)
+			log.Printf("[tools] falha no seed %s: %v", s.Key, err)
+		}
+	}
+	// Os catálogos antigos já possuem estas ferramentas; o seed inicial não altera
+	// seus vínculos. A migração única adiciona o novo agente sem reativar escolhas
+	// que a pessoa venha a desmarcar depois.
+	if v, _, _ := pg.GetSetting("js_apis_default_tools_v1"); v != "done" {
+		if err := pg.AddAgentToToolBinding("js_apis", []string{"list_assets", "insert_assets"}); err != nil {
+			log.Printf("[tools] falha ao vincular ferramentas de JS e APIs: %v", err)
+		} else {
+			_ = pg.SetSetting("js_apis_default_tools_v1", "done")
+		}
+	}
+	// Atualiza somente descrições legadas reconhecidas; campos personalizados,
+	// vínculos com agentes e estado de ativação continuam sob controle do usuário.
+	if rows, err := pg.ListTools(); err == nil {
+		for _, row := range rows {
+			if !row.System {
+				continue
+			}
+			desc := agent.TranslateToolText(row.Description)
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil {
+				continue
+			}
+			schemaChanged := agent.TranslateToolSchema(schema)
+			if desc == row.Description && !schemaChanged {
+				continue
+			}
+			translatedSchema, err := json.Marshal(schema)
+			if err != nil {
+				continue
+			}
+			if err := pg.TranslateSystemTool(row.Key, row.Description, desc, row.Schema, translatedSchema); err != nil {
+				log.Printf("[tools] falha ao traduzir %s: %v", row.Key, err)
+			}
 		}
 	}
 	// Seed the traffic host tools so they're bindable per-agent like built-ins.
@@ -229,7 +279,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	for _, t := range traffic.SeedToolMetas() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
-			log.Printf("[tools] seed %s 失败: %v", t.Name(), err)
+			log.Printf("[tools] falha no seed %s: %v", t.Name(), err)
 		}
 	}
 	// bashInteractiveShellNote is appended to Bash's description ONLY for agents whose
@@ -239,7 +289,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.ToolResolve = func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
 		rows, err := pg.ListTools()
 		if err != nil {
-			log.Printf("[tools] 读取工具表失败，按代码默认放行: %v", err)
+			log.Printf("[tools] falha ao ler tabela de ferramentas, liberando pelo padrão do código: %v", err)
 			return tools
 		}
 		byKey := make(map[string]*db.Tool, len(rows))

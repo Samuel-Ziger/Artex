@@ -571,9 +571,8 @@ func TestResolvedTaskStatusKeepsExhaustedStartedTaskRunning(t *testing.T) {
 	}
 }
 
-// A role with no Agent binding falls through to the task chain, then to global —
-// and an exhausted chain stays a hard stop instead of silently borrowing global.
-func TestTaskRuntimeAvailableUnboundRoleFollowsChainThenGlobal(t *testing.T) {
+// A role without an explicit agent binding always uses the global default.
+func TestTaskRuntimeAvailableUnboundRoleUsesGlobalDefault(t *testing.T) {
 	t.Parallel()
 	// A nil pg means effectiveProfileForAgent finds no binding for any role, so
 	// every role here resolves through the chain/global levels.
@@ -593,8 +592,8 @@ func TestTaskRuntimeAvailableUnboundRoleFollowsChainThenGlobal(t *testing.T) {
 
 	profileID := int64(11)
 	task.setLLMState(&profileID, nil, []int64{profileID}, 1, "chain_exhausted", "quota exhausted")
-	if s.taskRuntimeAvailable(task, "worker") {
-		t.Fatal("exhausted chain must not fall back to the global provider")
+	if !s.taskRuntimeAvailable(task, "worker") {
+		t.Fatal("an unbound role must use the global provider even with an exhausted task chain")
 	}
 }
 

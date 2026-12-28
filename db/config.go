@@ -138,7 +138,7 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 // chatgpt-plan profiles use the process-wide OAuth session instead.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format IN ('chatgpt-plan','codex-cli')) AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format IN ('chatgpt-plan','codex-cli','claude-cli')) AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -170,7 +170,7 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS).Scan(&id)
 		return id, err
 	}
-	if p.Format == "chatgpt-plan" || p.Format == "codex-cli" {
+	if p.Format == "chatgpt-plan" || p.Format == "codex-cli" || p.Format == "claude-cli" {
 		_, err := d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULL,proxy=NULLIF($3,''),model=$4,api_key=NULL,api_key_hint=NULL,rate_per_second=$5,rate_per_minute=$6,context_window_k=$7,reasoning_effort=$8,priority=$9,pool_exclude=$10,thinking_type=$11,streaming=true,max_tokens=0,max_tokens_field='',session_header_key='',retry_connect_attempts=$12,retry_connect_interval_ms=$13,retry_empty_attempts=$14,retry_empty_interval_ms=$15,retry_stream_attempts=$16,retry_stream_interval_ms=$17 WHERE id=$18`,
 			p.Name, p.Format, p.Proxy, p.Model, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType,
 			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ID)
@@ -596,8 +596,7 @@ func (d *DB) SetAgentMaxTurns(key string, maxTurns int) error {
 }
 
 // SetAgentLLMProfile binds an agent to a specific LLM profile (id != nil), or clears
-// the binding (id == nil) so the agent follows the task/conversation pin, else the
-// global active profile. Precedence at runtime: agent binding → task/conv pin → active.
+// the binding (id == nil) so the agent follows the global active profile.
 func (d *DB) SetAgentLLMProfile(key string, id *int64) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -754,6 +753,36 @@ func (d *DB) SeedPromptIfEmpty(agentID int64, tmpl string) error {
 		return nil // already seeded or user-edited → leave it
 	}
 	_, err := d.SavePrompt(agentID, tmpl, "内置默认", "system")
+	return err
+}
+
+// TranslateSystemPrompt keeps an operator-edited prompt intact. Only a current
+// system prompt that still contains Chinese or Korean text receives a new
+// Portuguese version; the previous version remains in the history.
+func (d *DB) TranslateSystemPrompt(agentID int64, translated string) error {
+	var current, updatedBy string
+	err := d.QueryRow(`SELECT p.template_text,COALESCE(p.updated_by,'') FROM agents a
+JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&current, &updatedBy)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if updatedBy != "system" || current == translated {
+		return nil
+	}
+	foreign := false
+	for _, r := range current {
+		if r >= 0x3000 && r <= 0x9fff || r >= 0xac00 && r <= 0xd7a3 {
+			foreign = true
+			break
+		}
+	}
+	if !foreign {
+		return nil
+	}
+	_, err = d.SavePrompt(agentID, translated, "Tradução para português do Brasil", "system")
 	return err
 }
 

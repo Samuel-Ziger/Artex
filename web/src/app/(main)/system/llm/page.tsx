@@ -341,8 +341,9 @@ function ProfileSheet({
   }, [open, profile]);
 
   const profileId = profile ? Number(profile.id) : undefined;
-  const isKeyless = format === "chatgpt-plan" || format === "codex-cli";
+  const isKeyless = format === "chatgpt-plan" || format === "codex-cli" || format === "claude-cli";
   const isCodex = format === "codex-cli";
+  const isCLI = isCodex || format === "claude-cli";
 
   async function loadModels() {
     if (loadingModels) return;
@@ -473,7 +474,7 @@ function ProfileSheet({
                 onValueChange={(v) => {
                   const next = v as LLMFormat;
                   setFormat(next);
-                  if (next === "chatgpt-plan" || next === "codex-cli") {
+                  if (next === "chatgpt-plan" || next === "codex-cli" || next === "claude-cli") {
                     setBaseUrl("");
                     setApiKey("");
                     setStreaming(true);
@@ -481,6 +482,14 @@ function ProfileSheet({
                     setSessionHeaderKey("");
                   }
                   if (next === "codex-cli") setEffort("ultra");
+                  if (next === "claude-cli") {
+                    setEffort("high");
+                    setModel("claude-sonnet-5");
+                  }
+                  if (next === "openrouter") {
+                    setBaseUrl("https://openrouter.ai/api/v1");
+                    setModel("openrouter/auto");
+                  }
                 }}
               >
                 <SelectTrigger>
@@ -492,6 +501,8 @@ function ProfileSheet({
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value="chatgpt-plan">{t("profile.formatChatGPTPlan")}</SelectItem>
                   <SelectItem value="codex-cli">{t("profile.formatCodexCLI")}</SelectItem>
+                  <SelectItem value="claude-cli">{t("profile.formatClaudeCLI")}</SelectItem>
+                  <SelectItem value="openrouter">OpenRouter</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -557,7 +568,7 @@ function ProfileSheet({
             </div>
           )}
 
-          {!isCodex && <div className="grid gap-2">
+          {!isCLI && <div className="grid gap-2">
             <Label htmlFor="p-proxy">{t("profile.proxy.label")}</Label>
             <Input
               id="p-proxy"
@@ -731,7 +742,7 @@ function ProfileSheet({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {EFFORT_LEVELS.map((o) => (
+                  {EFFORT_LEVELS.filter((o) => format !== "claude-cli" || o.value !== "ultra").map((o) => (
                     <SelectItem key={o.value} value={o.value}>
                       {o.label}
                     </SelectItem>

@@ -1,0 +1,6 @@
+mcp==2.0.0
+anyio==4.12.1
+uvloop==0.22.1
+numpy==2.3.5
+transformers==5.24.1
+sentencepiece==0.2.1

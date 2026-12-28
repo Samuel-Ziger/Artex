@@ -187,6 +187,11 @@ var logCatalog = map[string]map[string]string{
 // (Language()). Format templates are translated the same way: pass the Korean
 // template through trCfg before fmt.Sprintf/fmt.Errorf.
 func trCfg(ko string) string {
+	if Language() == "pt" {
+		if translated, ok := ptConfigCatalog[ko]; ok && translated != "" {
+			return translated
+		}
+	}
 	if m, ok := cfgCatalog[ko]; ok {
 		if v, ok2 := m[Language()]; ok2 && v != "" {
 			return v
@@ -199,6 +204,11 @@ func trCfg(ko string) string {
 // language (Language()). Exposed for cmd and server log.Printf call sites. Format
 // verbs are preserved in order, so wrap the template only: log.Printf(config.T(ko), args...).
 func T(ko string) string {
+	if Language() == "pt" {
+		if translated, ok := ptConfigCatalog[ko]; ok && translated != "" {
+			return translated
+		}
+	}
 	if m, ok := logCatalog[ko]; ok {
 		if v, ok2 := m[Language()]; ok2 && v != "" {
 			return v

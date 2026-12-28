@@ -41,7 +41,7 @@ func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMR
 		Model:     p.Model,
 		Source:    source,
 	}
-	if p.APIKey == "" && p.Format != "chatgpt-plan" && p.Format != "codex-cli" {
+	if p.APIKey == "" && p.Format != "chatgpt-plan" && p.Format != "codex-cli" && p.Format != "claude-cli" {
 		result.Reason = reasonLLMProfileNoAPIKey
 		return result
 	}
@@ -75,17 +75,6 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 				return resolved, nil
 			}
 		}
-	}
-	state := t.llmStateSnapshot()
-	if len(state.ProfileIDs) > 0 {
-		if state.ActiveID == nil {
-			return taskLLMResolution{Source: "task_chain", Reason: reasonTaskLLMChainExhausted}, nil
-		}
-		p, err := s.m.pg.ProfileByID(*state.ActiveID)
-		if err != nil {
-			return taskLLMResolution{}, fmt.Errorf("load task LLM profile: %w", err)
-		}
-		return s.resolutionFromProfile(p, "task_chain"), nil
 	}
 	p, err := s.m.pg.ActiveProfile()
 	if err != nil {

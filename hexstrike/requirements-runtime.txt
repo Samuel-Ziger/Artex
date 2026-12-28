@@ -1,0 +1,10 @@
+# Dependências usadas na importação dos dois processos integrados ao ARTEX.
+# As ferramentas de segurança externas continuam opcionais e são verificadas
+# pelo endpoint /health do próprio HexStrike.
+Flask>=3.0,<4
+requests>=2.31,<3
+psutil>=5.9,<7
+mcp>=1.0,<2
+beautifulsoup4>=4.12,<5
+selenium>=4.15,<5
+aiohttp>=3.8,<4
