@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scopenet"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -116,7 +117,14 @@ WHERE id=$1 AND status='running' AND requests_used<max_requests RETURNING reques
 	if err != nil {
 		return actool.Errorf("sessão de teste indisponível"), nil
 	}
-	response, err := client.Do(request)
+	scopedClient, cleanup, err := scopenet.NewHTTPClient(s.m.PG(), dispatch.TaskID, 25*time.Second)
+	if err != nil {
+		return actool.Errorf("proxy de escopo indisponível: " + err.Error()), nil
+	}
+	defer cleanup()
+	scopedClient.Jar = client.Jar
+	scopedClient.CheckRedirect = client.CheckRedirect
+	response, err := scopedClient.Do(request)
 	if err != nil {
 		return actool.Errorf("requisição da conta falhou: " + err.Error()), nil
 	}
@@ -239,11 +247,9 @@ func (s *Server) testAccountClient(taskID, dispatchID int64, slot string) (*http
 	}
 	client := &http.Client{Timeout: 25 * time.Second, Jar: jar,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	// Login credentials must not be persisted by the recording MITM. The tool
-	// stores its own redacted trace and still honors an explicit global proxy.
-	if transport := s.httpProxyTransport(httpExec{Proxy: s.m.GlobalProxy()}); transport != nil {
-		client.Transport = transport
-	}
+	// The caller replaces this client's transport with the scoped HTTP proxy.
+	// Keep only the cookie jar and redirect policy here; credentials are recorded
+	// solely in the tool's sanitized trace, never by the recording MITM.
 	if len(s.testAccountClients) >= 200 {
 		for oldestKey := range s.testAccountClients {
 			delete(s.testAccountClients, oldestKey)

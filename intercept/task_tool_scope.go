@@ -23,6 +23,13 @@ func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, r
 	if err != nil || taskID <= 0 {
 		return true, ""
 	}
+	// These MCPs run outside the task's network namespace. Their active network
+	// calls (and nested Codex tool execution) cannot be constrained by the scoped
+	// HTTP proxy, so task agents must use task-scoped tools for those actions.
+	switch toolName {
+	case "mcp__codex-mind__port_scan", "mcp__codex-mind__read_url", "mcp__codex-sol-daybreak__run_sol_daybreak":
+		return false, "ferramenta externa sem proxy de escopo; use ferramentas HTTP da tarefa ou o agente Daybreak configurado"
+	}
 	if toolName == "shell_open" || toolName == "shell_send" {
 		return false, "shell interativo indisponível em tarefas com isolamento de rede; use Bash com comando não interativo"
 	}

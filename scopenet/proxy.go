@@ -86,11 +86,13 @@ func (h *scopedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sameAuthority(r.Host, r.URL.Host) {
+		w.Header().Set("X-Artex-Scope-Denied", "1")
 		http.Error(w, "Host divergente do alvo autorizado", http.StatusForbidden)
 		return
 	}
 	ip, err := h.authorize(r.Context(), r.URL, false)
 	if err != nil {
+		w.Header().Set("X-Artex-Scope-Denied", "1")
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
@@ -143,6 +145,7 @@ func (h *scopedHandler) connect(w http.ResponseWriter, r *http.Request) {
 	u := &url.URL{Scheme: "https", Host: r.Host, Path: "/"}
 	ip, err := h.authorize(r.Context(), u, true)
 	if err != nil {
+		w.Header().Set("X-Artex-Scope-Denied", "1")
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}

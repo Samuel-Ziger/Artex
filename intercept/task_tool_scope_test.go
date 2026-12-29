@@ -71,6 +71,9 @@ func TestToolScopeBlocksExcludedMCPAndShellTargets(t *testing.T) {
 		{"Bash", `{"command":"curl https://admin.example.test/"}`, false},
 		{"mcp__browser__navigate", `{"url":"https://admin.example.test/"}`, false},
 		{"mcp__browser__navigate", `{"url":"https://app.example.test/"}`, true},
+		{"mcp__codex-mind__port_scan", `{"host":"app.example.test"}`, false},
+		{"mcp__codex-mind__read_url", `{"url":"https://app.example.test/"}`, false},
+		{"mcp__codex-sol-daybreak__run_sol_daybreak", `{"prompt":"verificar o alvo"}`, false},
 	} {
 		allowed, _ := i.CheckTaskToolScope(ctx, tc.tool, []byte(tc.raw))
 		if allowed != tc.allowed {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -63,10 +64,13 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	}
 }
 
-// connectMCPForTask isolates local stdio MCP subprocesses. The listed local
-// service bridges need their host-side backend (or the Codex service) and remain
-// behind the task's explicit tool-target gate.
+// connectMCPForTask isolates local stdio MCP subprocesses. HexStrike starts its
+// backend and MCP adapter in the same task network namespace. Other listed
+// service bridges still need their host-side backend or the Codex service.
 func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, taskID int64) (mcpClient, error) {
+	if taskID > 0 && (m.Transport == "http" || m.Transport == "sse") {
+		return nil, errors.New("MCP HTTP/SSE remoto indisponível em tarefas com proxy de escopo: o serviço remoto não passa pela rede isolada da tarefa")
+	}
 	if taskID <= 0 || m.Transport != "stdio" || needsHostServiceNetwork(m.Name) {
 		return connectMCP(ctx, m)
 	}
@@ -82,7 +86,21 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 		_ = proxy.Close()
 		return nil, err
 	}
-	cmd, err := scopenet.Command(ctx, proxy.SocketPath, workDir, nil, m.Command, jsonStrSlice(m.Args)...)
+	program, args := m.Command, jsonStrSlice(m.Args)
+	if strings.EqualFold(m.Name, "hexstrike") {
+		if _, err := os.Stat(filepath.Join(workDir, "hexstrike", "run_scoped_mcp.sh")); err != nil {
+			if parent := filepath.Dir(workDir); parent != workDir {
+				if _, parentErr := os.Stat(filepath.Join(parent, "hexstrike", "run_scoped_mcp.sh")); parentErr == nil {
+					workDir = parent
+				}
+			}
+		}
+		program = filepath.Join(workDir, "hexstrike", "run_scoped_mcp.sh")
+		args = nil
+	} else if strings.EqualFold(m.Name, "browser") {
+		args = append(args, "--proxy-server", "http://127.0.0.1:8788", "--no-sandbox", "--isolated")
+	}
+	cmd, err := scopenet.Command(ctx, proxy.SocketPath, workDir, nil, program, args...)
 	if err != nil {
 		_ = proxy.Close()
 		return nil, err
@@ -111,7 +129,7 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 
 func needsHostServiceNetwork(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "hexstrike", "codex-mind", "codex-sol-daybreak", "browser":
+	case "codex-mind", "codex-sol-daybreak":
 		return true
 	}
 	return false

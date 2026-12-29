@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -77,6 +78,20 @@ func TestSandboxProxyScope(t *testing.T) {
 	}
 	if out, err := run("curl -q -sS --max-time 3 " + url); err != nil || out != "permitido" {
 		t.Fatalf("permitido: %q %v", out, err)
+	}
+	tlsListener, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("tls permitido"))
+	}))
+	tlsServer.Listener = tlsListener
+	tlsServer.StartTLS()
+	t.Cleanup(tlsServer.Close)
+	tlsURL := fmt.Sprintf("https://%s:%d/", ip, tlsListener.Addr().(*net.TCPAddr).Port)
+	if out, err := run("curl -q -ksS --max-time 3 " + tlsURL); err != nil || out != "tls permitido" {
+		t.Fatalf("HTTPS autorizado via CONNECT: %q %v", out, err)
 	}
 	if out, err := run("curl -q -sS --max-time 3 -o /dev/null -w '%{http_code}' http://203.0.113.42/"); err != nil || out != "403" {
 		t.Fatalf("fora do escopo: %q %v", out, err)

@@ -30,6 +30,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			return nil, agent.DeferredInfo{}, nil
 		}
 		var extra []actool.CoreTool
+		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 {
+			if _, specialist := db.FindTaskSpecialist(agentKey); !specialist {
+				// The SDK WebFetch retries directly if its proxy fails. Task runs use
+				// this fail-closed implementation instead.
+				extra = append(extra, scopenet.NewTaskWebFetch(pg, runInfo.TaskID))
+			}
+		}
 
 		// --- skills: load visible skills into reg (used for the Skill meta-tool
 		// and to know which MCP servers are skill-gated). ---

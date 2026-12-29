@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/scopenet"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -281,7 +282,12 @@ func (s *Server) compareArchiveAPIHistory(ctx context.Context, in json.RawMessag
 	if assetOrigin.Scheme != "http" && assetOrigin.Scheme != "https" {
 		return actool.Errorf("esquema do ativo inválido"), nil
 	}
-	currentClient := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	currentClient, cleanup, err := scopenet.NewHTTPClient(s.m.PG(), dispatch.TaskID, 15*time.Second)
+	if err != nil {
+		return actool.Errorf("proxy de escopo indisponível: " + err.Error()), nil
+	}
+	defer cleanup()
+	currentClient.CheckRedirect = func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }
 	current := map[string]string{}
 	currentHashes := map[string]string{}
 	currentParams := map[string][]string{}
