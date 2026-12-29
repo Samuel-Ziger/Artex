@@ -1,0 +1,15 @@
+[Unit]
+Description=Callback HTTP OAST do ARTEX via ngrok
+After=network-online.target artex-pr51.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ARTEX_ROOT@
+ExecStart=/usr/bin/python3 "@ARTEX_ROOT@/scripts/run_oast_ngrok.py"
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

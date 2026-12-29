@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -27,10 +28,10 @@ func (s *Server) createOASTProbe(ctx context.Context, raw json.RawMessage) (acto
 	if json.Unmarshal(raw, &input) != nil || input.DispatchID <= 0 || input.AssetID <= 0 || len(input.Label) > 200 {
 		return actool.Errorf("dados OAST inválidos"), nil
 	}
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("ARTEX_OAST_BASE_URL")), "/")
+	base := strings.TrimRight(strings.TrimSpace(oastPublicBaseURL()), "/")
 	parsed, err := url.Parse(base)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
-		return actool.Errorf("configure ARTEX_OAST_BASE_URL com URL pública antes de criar testes OAST"), nil
+		return actool.Errorf("configure ARTEX_OAST_BASE_URL ou inicie o túnel OAST para gerar callbacks"), nil
 	}
 	dispatch, err := s.m.PG().TaskSpecialistDispatchByID(input.DispatchID)
 	if err != nil {
@@ -66,6 +67,34 @@ VALUES($1,$2,$3,$4,$5) RETURNING id`, dispatch.TaskID, dispatch.ID, input.AssetI
 		return actool.Errorf("falha ao registrar teste OAST"), nil
 	}
 	return jsonResult(map[string]any{"probe_id": id, "callback_url": base + "/oast/" + encoded, "expires_in_days": 7})
+}
+
+// A fresh URL file allows ngrok to rotate its public address without restarting ARTEX.
+// An explicit file takes precedence; otherwise a fixed URL retains its old behavior.
+func oastPublicBaseURL() string {
+	if path := strings.TrimSpace(os.Getenv("ARTEX_OAST_BASE_URL_FILE")); path != "" {
+		return readOASTURLFile(path)
+	}
+	if fixed := strings.TrimSpace(os.Getenv("ARTEX_OAST_BASE_URL")); fixed != "" {
+		return fixed
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return readOASTURLFile(filepath.Join(home, ".local", "state", "artex", "oast-ngrok-url"))
+}
+
+func readOASTURLFile(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 2048 || time.Since(info.ModTime()) > 45*time.Second {
+		return ""
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(content))
 }
 
 func (s *Server) listOASTInteractions(ctx context.Context, raw json.RawMessage) (actool.Result, error) {

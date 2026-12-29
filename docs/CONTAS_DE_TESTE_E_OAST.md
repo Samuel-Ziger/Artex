@@ -10,7 +10,7 @@ Sem contas, os especialistas ainda podem trabalhar com fluxos anônimos. Os test
 
 ## OAST HTTP
 
-`create_oast_probe` gera um token por teste e o vincula à tarefa, ao despacho e ao ativo. `list_oast_interactions` recupera as interações recebidas. Para expor o callback, configure `ARTEX_OAST_BASE_URL` com a URL pública que encaminha `/oast/` ao servidor. Sem essa URL, a ferramenta não gera callbacks. O canal HTTP não fornece DNS OAST; para isso será necessário um domínio próprio e uma zona autoritativa.
+`create_oast_probe` gera um token por teste e o vincula à tarefa, ao despacho e ao ativo. `list_oast_interactions` recupera as interações recebidas. O callback pode usar uma URL pública fixa em `ARTEX_OAST_BASE_URL` ou a ponte restrita via ngrok descrita em [OAST_NGROK.md](OAST_NGROK.md). Sem uma URL ativa, a ferramenta não gera callbacks. O canal HTTP não fornece DNS OAST; para isso será necessário um domínio próprio e uma zona autoritativa.
 
 Uma interação confirma que houve chamada de retorno. O agente ainda precisa relacioná-la à requisição de origem e demonstrar o impacto antes de registrar um achado.
 
