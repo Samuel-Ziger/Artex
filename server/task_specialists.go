@@ -27,6 +27,28 @@ func (s *Server) taskSpecialistTools() []actool.CoreTool {
 			}, "task_id", "intent_id", "agent_key", "asset_ids", "signal"), s.dispatchTaskSpecialist),
 		roTool("get_task_specialist_context", "Lê o despacho, escopo, intenção, ativos e evidências da tarefa atribuída ao especialista.",
 			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}}, "dispatch_id"), s.getTaskSpecialistContext),
+		wrTool("task_account_http", "Executa HTTP com conta A/B da tarefa e cookies isolados. Substitua {{username}} e {{password}} somente no corpo para login/cadastro; o segredo não aparece no resultado. Exige host autorizado. Sem conta cadastrada, use fluxo anônimo normal.",
+			objSchema(map[string]any{
+				"dispatch_id": map[string]any{"type": "integer"}, "slot": map[string]any{"type": "string", "enum": []string{"A", "B"}},
+				"operation": map[string]any{"type": "string", "enum": []string{"register", "login", "request"}},
+				"method":    map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"}},
+				"url":       strParam("URL absoluta no host autorizado da tarefa"),
+				"headers":   map[string]any{"type": "object"}, "body": strParam("Corpo opcional; use {{username}} e {{password}} para injetar credenciais no servidor"),
+			}, "dispatch_id", "slot", "operation", "method", "url"), s.taskAccountHTTP),
+		roTool("get_task_account_traces", "Lê requisições e respostas sanitizadas de uma execução. O validador pode consultar o despacho de origem e repetir de modo controlado com sua própria sessão.",
+			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}, "source_dispatch_id": map[string]any{"type": "integer"}}, "dispatch_id"), s.getTaskAccountTraces),
+		roTool("calculate_cvss", "Calcula CVSS 4.0 ou 3.1 de forma determinística a partir de um vetor justificado. A nota comercial fica separada do CVSS Base.",
+			objSchema(map[string]any{"vector": strParam("Vetor completo CVSS:4.0/... ou CVSS:3.1/...")}, "vector"), s.calculateCVSS),
+		wrTool("record_behavior_coverage", "Registra rota × método × papel × estado × tipo de teste, inclusive controle negativo ou motivo para não testar. Não cria achado.",
+			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}, "asset_id": map[string]any{"type": "integer"}, "route": strParam("Rota normalizada"), "method": strParam("Método HTTP ou protocolo"), "role": strParam("Papel ou anônimo"), "object_state": strParam("Estado do objeto"), "test_type": strParam("Tipo de teste"), "outcome": map[string]any{"type": "string", "enum": []string{"tested_positive", "tested_negative", "untested", "inconclusive"}}, "reason": strParam("Motivo, obrigatório se untested"), "evidence_refs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "dispatch_id", "asset_id", "route", "method", "role", "object_state", "test_type", "outcome"), s.recordBehaviorCoverage),
+		roTool("list_behavior_coverage", "Lista a matriz de cobertura da tarefa para o planejador priorizar lacunas concretas.",
+			objSchema(map[string]any{"task_id": map[string]any{"type": "integer"}}, "task_id"), s.listBehaviorCoverage),
+		wrTool("create_oast_probe", "Gera callback HTTP OAST único por teste, ligado ao despacho e ativo. Requer ARTEX_OAST_BASE_URL pública; DNS OAST requer domínio próprio.",
+			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}, "asset_id": map[string]any{"type": "integer"}, "label": strParam("Hipótese e requisição de origem")}, "dispatch_id", "asset_id", "label"), s.createOASTProbe),
+		roTool("list_oast_interactions", "Consulta interações HTTP do callback da execução. Interação prova chamada de retorno, não automaticamente a vulnerabilidade.",
+			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}, "probe_id": map[string]any{"type": "integer"}}, "dispatch_id", "probe_id"), s.listOASTInteractions),
+		roTool("get_finding_review_context", "Lê validação independente, contexto da empresa, gravidade comercial, CVSS e governança da intenção que gerou o achado.",
+			objSchema(map[string]any{"finding_id": map[string]any{"type": "integer"}}, "finding_id"), s.getFindingReviewContext),
 		wrTool("record_task_specialist_result", "Registra resultado estruturado no grafo da tarefa e acorda o planner. Não cria finding; confirmação ainda exige validação independente.",
 			objSchema(map[string]any{
 				"dispatch_id": map[string]any{"type": "integer"}, "categoria": strParam("Categoria OWASP ou historico_js_api"),
@@ -90,6 +112,16 @@ func (s *Server) dispatchTaskSpecialist(ctx context.Context, in json.RawMessage)
 	spec, ok := db.FindTaskSpecialist(raw.AgentKey)
 	if !ok {
 		return actool.Errorf("especialista desconhecido"), nil
+	}
+	run := agent.RunInfoFrom(ctx)
+	if spec.Key == "steroids" && run.AgentKey != "auto" {
+		return actool.Errorf("Steroids só pode ser acionado pelo agente Automático"), nil
+	}
+	if run.AgentKey == "auto" && spec.Key != "steroids" {
+		return actool.Errorf("o agente Automático só despacha Steroids por esta ferramenta"), nil
+	}
+	if run.AgentKey != "auto" && run.TaskID == 0 {
+		return actool.Errorf("despacho reservado ao planejador da tarefa"), nil
 	}
 	if a, e := s.m.PG().GetAgentByKey(spec.Key); e != nil || a == nil || !a.Enabled {
 		return actool.Errorf("especialista desativado"), nil
@@ -173,8 +205,12 @@ func (s *Server) getTaskSpecialistContext(ctx context.Context, in json.RawMessag
 	if len(scope) > 30 {
 		scope = scope[:30]
 	}
+	accounts, err := s.m.PG().TaskTestAccountMetadata(dispatch.TaskID)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	spec, _ := db.FindTaskSpecialist(dispatch.AgentKey)
-	return jsonResult(map[string]any{"dispatch": dispatch, "categoria_obrigatoria": spec.Category, "task_description": trunc(t.Description, 1200), "task_goal": trunc(t.Goal, 1200), "scope": scope, "intent": map[string]any{"id": intent.ID, "state": intent.State, "payload": intentPayload}, "assets": assets, "prior_evidence": evidence})
+	return jsonResult(map[string]any{"dispatch": dispatch, "categoria_obrigatoria": spec.Category, "task_description": trunc(t.Description, 1200), "task_goal": trunc(t.Goal, 1200), "scope": scope, "test_accounts": accounts, "intent": map[string]any{"id": intent.ID, "state": intent.State, "payload": intentPayload}, "assets": assets, "prior_evidence": evidence})
 }
 
 func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -208,10 +244,11 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 		return actool.Errorf(err.Error()), nil
 	}
 	if stored.Created {
-		if result.Status == "confirmado" && key != "validador_independente" {
+		if result.Status == "confirmado" && db.SpecialistCanConfirmVulnerability(key) {
 			s.scheduleIndependentValidation(dispatch, stored.NodeID, result)
 		}
 		s.scheduleFollowOnSpecialist(dispatch, stored.NodeID, result)
+		s.scheduleReportReviewRefresh(dispatch)
 		if t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10)); ok {
 			t.Notify()
 			if stored.HintID > 0 {
@@ -302,7 +339,7 @@ ORDER BY d.id LIMIT 100`)
 		}
 		_, _ = s.m.PG().Exec(`UPDATE task_specialist_dispatches SET error='',failure_kind='' WHERE id=$1 AND status='completed'`, c.id)
 		if stored.Created {
-			if result.Status == "confirmado" && dispatch.AgentKey != "validador_independente" {
+			if result.Status == "confirmado" && db.SpecialistCanConfirmVulnerability(dispatch.AgentKey) {
 				s.scheduleIndependentValidation(dispatch, stored.NodeID, result)
 			}
 			s.scheduleFollowOnSpecialist(dispatch, stored.NodeID, result)
@@ -363,7 +400,19 @@ func (s *Server) scheduleIndependentValidation(source db.TaskSpecialistDispatch,
 }
 
 func (s *Server) scheduleFollowOnSpecialist(source db.TaskSpecialistDispatch, factID int64, result db.TaskSpecialistResult) {
+	if source.AgentKey == "negocio_publico" {
+		for _, key := range []string{"revisor_gravidade", "governanca"} {
+			s.scheduleSpecialistFromResult(key, source, factID, fmt.Sprintf("Use o contexto empresarial do despacho #%d junto à evidência técnica; se o contexto não foi verificado, registre essa limitação. Hipótese: %s", source.ID, result.Hypothesis))
+		}
+		return
+	}
 	if result.Status == "nao_aplicavel" || result.Status == "inconclusivo" || len(result.EvidenceRefs) == 0 {
+		return
+	}
+	if source.AgentKey == "validador_independente" && result.Status == "confirmado" {
+		for _, key := range []string{"negocio_publico", "cvss"} {
+			s.scheduleSpecialistFromResult(key, source, factID, fmt.Sprintf("Analise o efeito reproduzido independentemente no despacho #%d para contexto, gravidade e relatório: %s", source.ID, result.Hypothesis))
+		}
 		return
 	}
 	var details map[string]any
@@ -383,6 +432,10 @@ func (s *Server) scheduleFollowOnSpecialist(source db.TaskSpecialistDispatch, fa
 	case "logica_negocio":
 		if details["sinal_autorizacao"] == true {
 			key, signal = "owasp_a01", fmt.Sprintf("Verifique a separação entre atores e objetos no fluxo do despacho #%d: %s", source.ID, result.Hypothesis)
+		}
+	case "path_traversal":
+		if result.Status == "confirmado" && details["sinal_rce"] == true {
+			key, signal = "rce", fmt.Sprintf("Verifique com prova inerte o mecanismo de execução derivado da travessia confirmada no despacho #%d: %s", source.ID, result.Hypothesis)
 		}
 	}
 	if key != "" {
@@ -417,18 +470,64 @@ func (s *Server) seedTaskSpecialistTools() {
 	for _, spec := range db.TaskSpecialists {
 		keys = append(keys, spec.Key)
 	}
+	accountAgents := []string{"js_apis", "validador_independente", "logica_negocio", "owasp_a01", "owasp_a07", "upload_processamento", "websocket_sse", "webhooks_integracoes", "cache_cdn", "concorrencia_idempotencia", "firebase_baas", "cloud_iam", "mobile_api", "ad_privilegios", "supabase", "oracle", "dotnet", "aws", "sqli", "path_traversal", "rce"}
+	oastAgents := []string{"js_apis", "validador_independente", "owasp_a01", "owasp_a05", "owasp_a10", "webhooks_integracoes", "firebase_baas", "supabase", "sqli", "path_traversal", "rce"}
+	coverageAgents := append([]string(nil), accountAgents...)
+	coverageAgents = append(coverageAgents, "diff_historico_js", "owasp_a02", "owasp_a03", "owasp_a04", "owasp_a05", "owasp_a08", "owasp_a09", "owasp_a10", "dns_takeover", "redes")
 	for _, tool := range s.taskSpecialistTools() {
 		bindings := keys
 		if tool.Name() == "dispatch_task_specialist" {
-			bindings = []string{"planner"}
+			bindings = []string{"planner", "auto"}
 		}
 		if tool.Name() == "compare_archive_api_history" {
 			bindings = []string{"diff_historico_js"}
+		}
+		if tool.Name() == "calculate_cvss" {
+			bindings = []string{"cvss"}
+		}
+		if tool.Name() == "list_behavior_coverage" {
+			bindings = []string{"planner"}
+		}
+		if tool.Name() == "get_finding_review_context" {
+			bindings = []string{"reporter"}
+		}
+		switch tool.Name() {
+		case "task_account_http", "get_task_account_traces":
+			bindings = accountAgents
+		case "create_oast_probe", "list_oast_interactions":
+			bindings = oastAgents
+		case "record_behavior_coverage":
+			bindings = coverageAgents
 		}
 		schema, _ := json.Marshal(tool.InputSchema())
 		agents, _ := json.Marshal(bindings)
 		if err := s.m.PG().SeedTool(tool.Name(), tool.Description(), schema, agents); err != nil {
 			log.Printf("[specialists] seed %s: %v", tool.Name(), err)
+		}
+	}
+	if value, _, _ := s.m.PG().GetSetting("specialist_minimal_tool_bindings_v1"); value != "done" {
+		original, _ := json.Marshal(keys)
+		allDone := true
+		for name, bindings := range map[string][]string{
+			"task_account_http": accountAgents, "get_task_account_traces": accountAgents,
+			"create_oast_probe": oastAgents, "list_oast_interactions": oastAgents,
+			"record_behavior_coverage": coverageAgents,
+		} {
+			updated, _ := json.Marshal(bindings)
+			if _, err := s.m.PG().Exec(`UPDATE tools SET agents=$2::jsonb WHERE key=$1 AND system AND agents=$3::jsonb`, name, string(updated), string(original)); err != nil {
+				allDone = false
+				log.Printf("[specialists] restringir ferramenta %s: %v", name, err)
+			}
+		}
+		if allDone {
+			_ = s.m.PG().SetSetting("specialist_minimal_tool_bindings_v1", "done")
+		}
+	}
+	if v, _, _ := s.m.PG().GetSetting("auto_steroids_dispatch_v1"); v != "done" {
+		if err := s.m.PG().AddAgentToToolBinding("auto", []string{"dispatch_task_specialist"}); err != nil {
+			log.Printf("[specialists] vincular despacho ao Automático: %v", err)
+		} else {
+			_ = s.m.PG().SetSetting("auto_steroids_dispatch_v1", "done")
 		}
 	}
 	if v, _, _ := s.m.PG().GetSetting("specialist_tasklink_tools_v2"); v != "done" {

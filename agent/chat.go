@@ -86,10 +86,21 @@ func chatWorkDirSpec(workDir string) string {
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
 func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	if agentKey == "auto" {
+		body += "\n\nAo receber pedido explícito para usar o HexStrike em uma tarefa ativa, consulte a tarefa e os ativos, identifique task_id, intent_id e asset_ids dentro do escopo e use dispatch_task_specialist com agent_key=steroids. O Automático é o único agente que aciona Steroids. Não despache outros especialistas por esta ferramenta, não escolha ativos fora da tarefa e apresente o resultado registrado, inclusive erros."
+	}
+	if agentKey == "reporter" {
+		body += "\n\nAntes de atualizar o relatório, use get_finding_review_context(finding_id). Incorpore validação independente, sequência reproduzível, contexto público da empresa, análise de gravidade comercial, vetor e nota CVSS e explicação de governança quando já disponíveis. Não confunda CVSS Base com impacto comercial nem eleve a gravidade sem efeito demonstrado. Se alguma análise estiver pendente, escreva com a evidência existente e registre a revisão pendente. Não invente contas, tráfego ou estado final."
+	}
 	if specialist, ok := db.FindTaskSpecialist(agentKey); ok {
 		body += "\n\nQuando receber dispatch_id de uma tarefa, siga este contrato de despacho: " + taskSpecialistPrompt(specialist)
 	}
-	return body + chatWorkDirSpec(workDir) + langDirective(resolveOutputLang())
+	directive := offensiveEvidenceDirective
+	switch agentKey {
+	case "reporter", "auto", "pesquisa_interna", "negocio_publico", "governanca", "revisor_gravidade", "cvss":
+		directive = advisoryEvidenceDirective
+	}
+	return body + directive + chatWorkDirSpec(workDir) + langDirective(resolveOutputLang())
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.
@@ -136,7 +147,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if specialistPrefix != "" || isTaskSpecialist(agentKey) {
 		base = nil
 	}
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, AgentKey: agentKey})
+	runInfo := RunInfoFrom(ctx)
+	runInfo.SessionID, runInfo.AgentKey = sessionID, agentKey
+	ctx = WithRunInfo(ctx, runInfo)
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 	if specialistPrefix != "" {

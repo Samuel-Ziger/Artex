@@ -285,6 +285,7 @@ export const api = {
     coverageEnabled?: boolean;
     completionMode?: "automatic" | "manual";
     interceptRules?: AssetInterceptRuleInput[];
+    testAccounts?: { slot: "A" | "B"; mode: "existing" | "create"; username: string; password?: string; role_name?: string; organization?: string }[];
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -303,6 +304,7 @@ export const api = {
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
       completion_mode: input.completionMode ?? "automatic",
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
+      test_accounts: input.testAccounts ?? [],
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),

@@ -210,7 +210,7 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 // statusRe pulls the HTTP status out of the SDK's error text, which is formatted
 // as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
 // typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
+var statusRe = regexp.MustCompile(`(?i)\b(?:status|http)\s+(\d{3})\b`)
 
 // statusOf returns the HTTP status carried by err, or 0 if it isn't one.
 func statusOf(err error) int {

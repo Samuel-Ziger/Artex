@@ -532,6 +532,13 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) er
 	return s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
+func (s *Server) runTaskConversationSync(c *db.Conversation, msg, busyKey string, taskID int64) error {
+	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: taskID})
+	ctx = intercept.WithTaskContext(ctx, strconv.FormatInt(taskID, 10), c.AgentKey, nil)
+	return s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+}
+
 // Register cancellation before returning 202, so an immediate stop/delete cannot
 // miss a background goroutine which has not started yet.
 func (s *Server) conversationRunContext(id int64, busyKey string) (context.Context, context.CancelCauseFunc) {
@@ -945,7 +952,12 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	runErr := s.runConversationSync(c, msg, busyKey)
+	var runErr error
+	if item.taskID > 0 {
+		runErr = s.runTaskConversationSync(c, msg, busyKey, item.taskID)
+	} else {
+		runErr = s.runConversationSync(c, msg, busyKey)
+	}
 	if item.dispatchID > 0 {
 		d, err := pg.TaskSpecialistDispatchByID(item.dispatchID)
 		if err != nil {

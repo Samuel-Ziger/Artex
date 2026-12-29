@@ -19,6 +19,7 @@ type TaskSpecialistDispatch struct {
 	EvidenceNodeIDs []int64 `json:"evidence_node_ids"`
 	Signal          string  `json:"signal"`
 	MaxRequests     int     `json:"max_requests"`
+	RequestsUsed    int     `json:"requests_used"`
 	ToolCalls       int     `json:"tool_calls"`
 	Status          string  `json:"status"`
 	ResultNodeID    *int64  `json:"result_node_id,omitempty"`
@@ -102,7 +103,7 @@ func (d *DB) RequireIndependentSpecialistValidation(taskID, intentID int64) erro
   SELECT d.id,r.node_id FROM task_specialist_dispatches d
   JOIN task_specialist_results r ON r.dispatch_id=d.id
   JOIN tasks t ON t.id=d.task_id
-  WHERE d.task_id=$1 AND d.agent_key<>'validador_independente'
+  WHERE d.task_id=$1 AND d.agent_key NOT IN ('validador_independente','pesquisa_interna','steroids','diff_historico_js','negocio_publico','governanca','revisor_gravidade','cvss')
     AND r.result->>'status'='confirmado'
     AND (d.intent_id IN (SELECT id FROM upstream)
       OR r.node_id IN (SELECT id FROM upstream)
@@ -248,6 +249,11 @@ func (d *DB) CreateTaskSpecialistDispatch(in TaskSpecialistDispatch) (TaskSpecia
 	if count != len(in.AssetIDs) {
 		return in, false, errors.New("ativo fora da tarefa")
 	}
+	if hits, err := d.Assets().CheckAssetsIntercept(in.TaskID, in.AssetIDs); err != nil {
+		return in, false, err
+	} else if len(hits) > 0 {
+		return in, false, errors.New("ativo bloqueado pelas regras de escopo")
+	}
 	if len(in.EvidenceNodeIDs) > 0 {
 		err = d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE id=ANY($1::bigint[]) AND exploration_id=$2`, in.EvidenceNodeIDs, expID).Scan(&count)
 		if err != nil {
@@ -276,8 +282,8 @@ WHERE task_id=$1 AND intent_id=$2 AND agent_key=$3 AND fingerprint=$4`, in.TaskI
 func (d *DB) TaskSpecialistDispatchByID(id int64) (TaskSpecialistDispatch, error) {
 	var out TaskSpecialistDispatch
 	var assetsJSON, evidenceJSON string
-	err := d.QueryRow(`SELECT d.id,d.task_id,d.intent_id,d.agent_key,array_to_json(d.asset_ids)::text,array_to_json(d.evidence_node_ids)::text,d.signal,d.max_requests,d.status,d.result_node_id,d.conversation_id,d.attempts,d.failure_kind,d.error,(SELECT count(*) FROM conversation_activities ca WHERE ca.conversation_id=d.conversation_id AND ca.kind='tool_use')
-FROM task_specialist_dispatches d WHERE d.id=$1`, id).Scan(&out.ID, &out.TaskID, &out.IntentID, &out.AgentKey, &assetsJSON, &evidenceJSON, &out.Signal, &out.MaxRequests, &out.Status, &out.ResultNodeID, &out.ConversationID, &out.Attempts, &out.FailureKind, &out.Error, &out.ToolCalls)
+	err := d.QueryRow(`SELECT d.id,d.task_id,d.intent_id,d.agent_key,array_to_json(d.asset_ids)::text,array_to_json(d.evidence_node_ids)::text,d.signal,d.max_requests,d.requests_used,d.status,d.result_node_id,d.conversation_id,d.attempts,d.failure_kind,d.error,(SELECT count(*) FROM conversation_activities ca WHERE ca.conversation_id=d.conversation_id AND ca.kind='tool_use')
+FROM task_specialist_dispatches d WHERE d.id=$1`, id).Scan(&out.ID, &out.TaskID, &out.IntentID, &out.AgentKey, &assetsJSON, &evidenceJSON, &out.Signal, &out.MaxRequests, &out.RequestsUsed, &out.Status, &out.ResultNodeID, &out.ConversationID, &out.Attempts, &out.FailureKind, &out.Error, &out.ToolCalls)
 	if err == nil {
 		err = json.Unmarshal([]byte(assetsJSON), &out.AssetIDs)
 	}
@@ -293,6 +299,14 @@ func specialistDedupeKey(dispatch TaskSpecialistDispatch, result TaskSpecialistR
 	get := func(key string) string {
 		value, _ := details[key].(string)
 		return strings.ToLower(strings.TrimSpace(value))
+	}
+	if dispatch.AgentKey == "validador_independente" {
+		var details map[string]any
+		_ = json.Unmarshal(result.Details, &details)
+		return taskSpecialistHash(dispatch.AgentKey, fmt.Sprint(details["source_dispatch_id"]), strings.ToLower(strings.TrimSpace(result.Hypothesis)))
+	}
+	if !SpecialistCanConfirmVulnerability(dispatch.AgentKey) {
+		return taskSpecialistHash(dispatch.AgentKey, fmt.Sprint(dispatch.IntentID), strings.ToLower(strings.TrimSpace(result.Hypothesis)))
 	}
 	if dispatch.AgentKey == "logica_negocio" && get("flow_id") != "" && get("regra_esperada") != "" {
 		return taskSpecialistHash(dispatch.AgentKey, get("flow_id"), get("regra_esperada"))
@@ -337,7 +351,7 @@ func (d *DB) RecordTaskSpecialistResult(agentKey string, result TaskSpecialistRe
 	if result.Status == "confirmado" && (len(result.EvidenceRefs) == 0 || strings.TrimSpace(result.Control) == "" || strings.TrimSpace(result.Expected) == "") {
 		return out, errors.New("confirmação exige controle, resultado esperado e evidência")
 	}
-	if result.Status == "confirmado" && agentKey != "validador_independente" && strings.TrimSpace(result.NextTest) == "" {
+	if result.Status == "confirmado" && SpecialistCanConfirmVulnerability(agentKey) && strings.TrimSpace(result.NextTest) == "" {
 		return out, errors.New("confirmação exige próximo teste para validação independente")
 	}
 	if len(result.Details) == 0 {

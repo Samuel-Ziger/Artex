@@ -806,6 +806,89 @@ CREATE TABLE IF NOT EXISTS agent_llm_routes (
     PRIMARY KEY(agent_key,mode,position),
     UNIQUE(agent_key,mode,profile_id)
 );
+
+-- Credenciais opcionais de contas próprias de teste. O servidor cifra o segredo
+-- antes da transação; nenhuma senha aparece nos nós do grafo ou em prompts.
+CREATE TABLE IF NOT EXISTS task_test_accounts (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL CHECK (slot IN ('A','B')),
+    mode TEXT NOT NULL CHECK (mode IN ('existing','create')),
+    username TEXT NOT NULL,
+    password_cipher BYTEA NOT NULL,
+    role_name TEXT NOT NULL DEFAULT '',
+    organization TEXT NOT NULL DEFAULT '',
+    registration_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, slot)
+);
+
+-- Matriz de cobertura comportamental por rota, método, identidade, estado e
+-- tipo de teste. A ausência de teste tem motivo explícito; 200 não vira achado.
+CREATE TABLE IF NOT EXISTS task_behavior_coverage (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT,
+    asset_id BIGINT,
+    route TEXT NOT NULL,
+    method TEXT NOT NULL,
+    role_name TEXT NOT NULL,
+    object_state TEXT NOT NULL,
+    test_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('tested_positive','tested_negative','untested','inconclusive')),
+    reason TEXT NOT NULL DEFAULT '',
+    evidence_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,route,method,role_name,object_state,test_type)
+);
+CREATE INDEX IF NOT EXISTS idx_task_behavior_coverage_task ON task_behavior_coverage(task_id,outcome);
+
+-- Sequência HTTP reutilizável pelo validador. Guarda o corpo modelo com
+-- placeholders, nunca a senha efetiva injetada pelo servidor.
+CREATE TABLE IF NOT EXISTS task_account_http_traces (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_id BIGINT NOT NULL,
+    account_slot TEXT NOT NULL CHECK (account_slot IN ('A','B')),
+    operation TEXT NOT NULL,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    request_body_template TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_account_http_traces_dispatch ON task_account_http_traces(dispatch_id,id);
+
+-- Canal HTTP OAST: o token público é aleatório; só seu hash fica no banco.
+-- DNS requer domínio próprio e configuração externa de zona autoritativa.
+CREATE TABLE IF NOT EXISTS task_oast_probes (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_id BIGINT NOT NULL,
+    asset_id BIGINT NOT NULL,
+    token_hash BYTEA NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '7 days')
+);
+CREATE TABLE IF NOT EXISTS task_oast_interactions (
+    id BIGSERIAL PRIMARY KEY,
+    probe_id BIGINT NOT NULL REFERENCES task_oast_probes(id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    remote_addr TEXT NOT NULL,
+    user_agent TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_oast_interactions_probe ON task_oast_interactions(probe_id,id);
+
+CREATE TABLE IF NOT EXISTS task_report_review_refreshes (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL,
+    finding_id BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(task_id,intent_id,finding_id)
+);
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
@@ -1471,6 +1554,7 @@ CREATE TABLE IF NOT EXISTS task_specialist_dispatches (
     signal TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     max_requests INTEGER NOT NULL DEFAULT 12,
+    requests_used INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed')),
     result_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
     conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
@@ -1486,6 +1570,7 @@ CREATE TABLE IF NOT EXISTS task_specialist_dispatches (
 ALTER TABLE task_specialist_dispatches DROP CONSTRAINT IF EXISTS task_specialist_dispatches_status_check;
 ALTER TABLE task_specialist_dispatches ADD CONSTRAINT task_specialist_dispatches_status_check CHECK (status IN ('pending','running','completed','failed'));
 ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS requests_used INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS failure_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS error TEXT NOT NULL DEFAULT '';

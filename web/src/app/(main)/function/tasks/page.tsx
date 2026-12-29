@@ -3155,6 +3155,10 @@ function CreateTaskSheet({
   const [scopeTargetsText, setScopeTargetsText] = React.useState("");
   const [excludedTargetsText, setExcludedTargetsText] = React.useState("");
   const [scopeRestrictions, setScopeRestrictions] = React.useState("");
+  const [testAccounts, setTestAccounts] = React.useState<Record<"A" | "B", { mode: "none" | "existing" | "create"; username: string; password: string; role_name: string; organization: string }>>({
+    A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+    B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+  });
   const lastCategoryPresetRef = React.useRef<{ description: string; goal: string } | null>(null);
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
@@ -3239,6 +3243,13 @@ function CreateTaskSheet({
       toast.error("Informe pelo menos um alvo autorizado para esta categoria");
       return;
     }
+    for (const slot of ["A", "B"] as const) {
+      const account = testAccounts[slot];
+      if (account.mode !== "none" && (!account.username.trim() || (account.mode === "existing" && !account.password))) {
+        toast.error(`Informe o usuário e, para conta existente, a senha da conta ${slot}`);
+        return;
+      }
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3251,6 +3262,10 @@ function CreateTaskSheet({
         scopeTargets,
         excludedTargets,
         scopeRestrictions: scopeRestrictions.trim(),
+        testAccounts: (["A", "B"] as const).flatMap((slot) => {
+          const account = testAccounts[slot];
+          return account.mode === "none" ? [] : [{ slot, mode: account.mode, username: account.username.trim(), password: account.password, role_name: account.role_name.trim(), organization: account.organization.trim() }];
+        }),
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
@@ -3271,6 +3286,10 @@ function CreateTaskSheet({
       setScopeTargetsText("");
       setExcludedTargetsText("");
       setScopeRestrictions("");
+      setTestAccounts({
+        A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+        B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+      });
       lastCategoryPresetRef.current = null;
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
@@ -3399,6 +3418,36 @@ function CreateTaskSheet({
                 value={scopeRestrictions}
                 onChange={(e) => setScopeRestrictions(e.target.value)}
               />
+            </div>
+            <div className="grid gap-3 rounded-md border p-4">
+              <div>
+                <p className="text-sm font-medium">Contas próprias de teste (opcional)</p>
+                <p className="text-muted-foreground text-xs">Deixe as duas como “Sem conta” para testar sem login. Se escolher criação, o agente tentará o cadastro no alvo autorizado; verificações como e-mail ou CAPTCHA podem exigir intervenção.</p>
+              </div>
+              {(["A", "B"] as const).map((slot) => {
+                const account = testAccounts[slot];
+                const update = (patch: Partial<typeof account>) => setTestAccounts((current) => ({ ...current, [slot]: { ...current[slot], ...patch } }));
+                return (
+                  <div key={slot} className="grid gap-2 rounded-md border p-3">
+                    <Label htmlFor={`test-account-${slot}`}>Conta {slot}</Label>
+                    <select id={`test-account-${slot}`} className="bg-background rounded-md border px-3 py-2 text-sm" value={account.mode} onChange={(event) => update({ mode: event.target.value as typeof account.mode })}>
+                      <option value="none">Sem conta</option>
+                      <option value="existing">Usar conta própria existente</option>
+                      <option value="create">Tentar criar conta de teste</option>
+                    </select>
+                    {account.mode !== "none" && (
+                      <div className="grid gap-2">
+                        <Input aria-label={`Usuário ou e-mail da conta ${slot}`} autoComplete="off" placeholder="Usuário ou e-mail" value={account.username} onChange={(event) => update({ username: event.target.value })} />
+                        <Input aria-label={`Senha da conta ${slot}`} type="password" autoComplete="new-password" placeholder={account.mode === "create" ? "Senha (vazia = gerar automaticamente)" : "Senha"} value={account.password} onChange={(event) => update({ password: event.target.value })} />
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <Input aria-label={`Papel da conta ${slot}`} placeholder="Papel (opcional)" value={account.role_name} onChange={(event) => update({ role_name: event.target.value })} />
+                          <Input aria-label={`Organização da conta ${slot}`} placeholder="Organização (opcional)" value={account.organization} onChange={(event) => update({ organization: event.target.value })} />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <div className="grid gap-2">
               <Label htmlFor="description">{t("create.descLabel")}</Label>

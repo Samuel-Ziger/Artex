@@ -251,6 +251,15 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 			}
 		}
 	}
+	if err := d.seedNewSpecialistLLMRoutes(); err != nil {
+		return fmt.Errorf("rotas LLM dos especialistas: %w", err)
+	}
+	if value, _, _ := d.GetSetting("business_context_web_search_v1"); value != "done" {
+		if _, err := d.Exec(`UPDATE agents SET web_search=true WHERE key='negocio_publico'`); err != nil {
+			return fmt.Errorf("habilitar fontes públicas para contexto empresarial: %w", err)
+		}
+		_ = d.SetSetting("business_context_web_search_v1", "done")
+	}
 	if v, _, _ := d.GetSetting("version_intel_web_search_v1"); v != "done" {
 		if _, err := d.Exec(`UPDATE agents SET web_search=true WHERE key IN ('recon_versoes','inteligencia_cves')`); err != nil {
 			return fmt.Errorf("ativar pesquisa dos agentes de versões e CVEs: %w", err)
@@ -338,6 +347,22 @@ SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
 WHERE a.key IN ('logica_negocio','diff_historico_js','owasp_a03') AND m.name='rag-interno'
 ON CONFLICT DO NOTHING`); err != nil {
 		return fmt.Errorf("vincular RAG aos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('upload_processamento','websocket_sse','webhooks_integracoes','cache_cdn',
+ 'concorrencia_idempotencia','dns_takeover','firebase_baas','cloud_iam','mobile_api',
+ 'ad_privilegios','supabase','oracle','dotnet','aws','redes','sqli','path_traversal',
+ 'rce','negocio_publico') AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador aos novos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('negocio_publico','governanca','revisor_gravidade','logica_negocio',
+ 'supabase','firebase_baas','aws','cloud_iam') AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG aos novos especialistas: %w", err)
 	}
 	if v, _, _ := d.GetSetting("js_apis_browser_default_v1"); v != "done" {
 		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser'`); err != nil {
