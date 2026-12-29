@@ -1293,6 +1293,12 @@ CREATE TABLE IF NOT EXISTS task_intercept_rules (
 CREATE INDEX IF NOT EXISTS idx_task_intercept_task ON task_intercept_rules(task_id);
 -- 补旧库(本会话早前建过该表、无 action 列)：加列(带 IF NOT EXISTS)。
 ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'block';
+-- domain_suffix autoriza apenas subdomínios na fronteira do domínio. A regra
+-- exact_domain existente continua necessária para a raiz.
+ALTER TABLE task_intercept_rules DROP CONSTRAINT IF EXISTS task_intercept_rules_kind_check;
+ALTER TABLE task_intercept_rules ADD CONSTRAINT task_intercept_rules_kind_check
+    CHECK (kind IN ('exact_domain','exact_ip','exact_url','fuzzy_domain',
+                   'fuzzy_ip','fuzzy_url','cidr','domain_suffix'));
 DROP TRIGGER IF EXISTS trg_task_intercept_rules_upd ON task_intercept_rules;
 CREATE TRIGGER trg_task_intercept_rules_upd BEFORE UPDATE ON task_intercept_rules
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
