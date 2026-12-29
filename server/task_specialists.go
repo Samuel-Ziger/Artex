@@ -173,7 +173,8 @@ func (s *Server) getTaskSpecialistContext(ctx context.Context, in json.RawMessag
 	if len(scope) > 30 {
 		scope = scope[:30]
 	}
-	return jsonResult(map[string]any{"dispatch": dispatch, "task_description": trunc(t.Description, 1200), "task_goal": trunc(t.Goal, 1200), "scope": scope, "intent": map[string]any{"id": intent.ID, "state": intent.State, "payload": intentPayload}, "assets": assets, "prior_evidence": evidence})
+	spec, _ := db.FindTaskSpecialist(dispatch.AgentKey)
+	return jsonResult(map[string]any{"dispatch": dispatch, "categoria_obrigatoria": spec.Category, "task_description": trunc(t.Description, 1200), "task_goal": trunc(t.Goal, 1200), "scope": scope, "intent": map[string]any{"id": intent.ID, "state": intent.State, "payload": intentPayload}, "assets": assets, "prior_evidence": evidence})
 }
 
 func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -182,9 +183,13 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 		return actool.Errorf(err.Error()), nil
 	}
 	key := agent.RunInfoFrom(ctx).AgentKey
-	if _, ok := db.FindTaskSpecialist(key); !ok {
+	spec, ok := db.FindTaskSpecialist(key)
+	if !ok {
 		return actool.Errorf("ferramenta reservada aos especialistas de tarefa"), nil
 	}
+	// A categoria identifica o agente que executou o despacho, não uma escolha
+	// livre do modelo. O banco continua a validar o contrato do resultado.
+	result.Category = spec.Category
 	dispatch, err := s.m.PG().TaskSpecialistDispatchByID(result.DispatchID)
 	if err != nil {
 		return actool.Errorf("despacho não encontrado"), nil
@@ -223,6 +228,91 @@ func specialistDispatchSessionAllowed(sessionID string, d db.TaskSpecialistDispa
 	}
 	base := fmt.Sprintf("conv-%d", *d.ConversationID)
 	return sessionID == base || sessionID == base+"-llm1" || sessionID == base+"-llm2"
+}
+
+// recoverRejectedSpecialistResults preserves work that reached the result tool
+// but was rejected solely because the model supplied a free-form category.
+// The category is derived from the trusted agent key, and all other database
+// validations still apply. The failed conversation is never rerun against the
+// target just to repeat a result it already produced.
+func (s *Server) recoverRejectedSpecialistResults() {
+	if s.m == nil || s.m.PG() == nil {
+		return
+	}
+	rows, err := s.m.PG().Query(`SELECT d.id, ca.detail FROM task_specialist_dispatches d
+JOIN LATERAL (SELECT detail FROM conversation_activities
+  WHERE conversation_id=d.conversation_id AND kind='tool_use' AND tool='record_task_specialist_result'
+  ORDER BY id DESC LIMIT 1) ca ON true
+WHERE d.status='failed' AND EXISTS (
+  SELECT 1 FROM conversation_activities e WHERE e.conversation_id=d.conversation_id
+  AND e.kind='tool_result' AND e.tool='record_task_specialist_result'
+  AND e.is_error AND e.summary='categoria diferente do especialista')
+ORDER BY d.id LIMIT 100`)
+	if err != nil {
+		log.Printf("[specialists] recuperação: %v", err)
+		return
+	}
+	type candidate struct {
+		id     int64
+		detail string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.detail); err != nil {
+			log.Printf("[specialists] recuperação: %v", err)
+			break
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[specialists] recuperação: %v", err)
+	}
+	rows.Close()
+	for _, c := range candidates {
+		dispatch, err := s.m.PG().TaskSpecialistDispatchByID(c.id)
+		if err != nil {
+			continue
+		}
+		spec, ok := db.FindTaskSpecialist(dispatch.AgentKey)
+		if !ok {
+			continue
+		}
+		t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10))
+		if !ok || t.Paused || t.Queued || isTerminalStatus(t.lifecycleSnapshot().Status) {
+			continue
+		}
+		var result db.TaskSpecialistResult
+		if json.Unmarshal([]byte(c.detail), &result) != nil || result.DispatchID != c.id {
+			continue
+		}
+		result.Category = spec.Category
+		changed, err := s.m.PG().Exec(`UPDATE task_specialist_dispatches SET status='running' WHERE id=$1 AND status='failed'`, c.id)
+		if err != nil {
+			continue
+		}
+		if n, _ := changed.RowsAffected(); n != 1 {
+			continue
+		}
+		stored, err := s.m.PG().RecordTaskSpecialistResult(dispatch.AgentKey, result)
+		if err != nil {
+			_, _ = s.m.PG().Exec(`UPDATE task_specialist_dispatches SET status='failed' WHERE id=$1 AND status='running'`, c.id)
+			log.Printf("[specialists] despacho %d não recuperado: %v", c.id, err)
+			continue
+		}
+		_, _ = s.m.PG().Exec(`UPDATE task_specialist_dispatches SET error='',failure_kind='' WHERE id=$1 AND status='completed'`, c.id)
+		if stored.Created {
+			if result.Status == "confirmado" && dispatch.AgentKey != "validador_independente" {
+				s.scheduleIndependentValidation(dispatch, stored.NodeID, result)
+			}
+			s.scheduleFollowOnSpecialist(dispatch, stored.NodeID, result)
+			t.Notify()
+			if stored.HintID > 0 {
+				t.NotifyHint([]string{result.NextTest})
+			}
+		}
+		log.Printf("[specialists] despacho %d recuperado no grafo", c.id)
+	}
 }
 
 func (s *Server) scheduleIndependentValidation(source db.TaskSpecialistDispatch, factID int64, result db.TaskSpecialistResult) {
