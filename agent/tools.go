@@ -875,6 +875,15 @@ func compactNode(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	// A specialist's fact records the result of an investigation. Its graph
+	// state is confirmed even when the hypothesis itself is only inferred or
+	// inconclusive, so preserve that distinction in compact views.
+	if status, ok := p["status"].(string); ok && status != "" {
+		m["status"] = status
+	}
+	if specialist, ok := p["specialist"].(string); ok && specialist != "" {
+		m["specialist"] = specialist
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}

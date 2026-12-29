@@ -397,7 +397,7 @@ FROM task_specialist_dispatches d JOIN tasks t ON t.id=d.task_id WHERE d.id=$1 F
 		if !ok || v <= 0 || v != float64(int64(v)) {
 			return out, errors.New("validador exige details.source_dispatch_id")
 		}
-		err = tx.QueryRow(`SELECT r.node_id FROM task_specialist_results r JOIN task_specialist_dispatches d ON d.id=r.dispatch_id WHERE d.id=$1 AND d.task_id=$2 AND d.agent_key<>'validador_independente' AND r.result->>'status'='confirmado'`, int64(v), dispatch.TaskID).Scan(&sourceNodeID)
+		err = tx.QueryRow(`SELECT r.node_id FROM task_specialist_results r JOIN task_specialist_dispatches d ON d.id=r.dispatch_id WHERE d.id=$1 AND d.task_id=$2 AND d.intent_id=$3 AND d.agent_key<>'validador_independente' AND r.result->>'status'='confirmado'`, int64(v), dispatch.TaskID, dispatch.IntentID).Scan(&sourceNodeID)
 		if err == sql.ErrNoRows {
 			return out, errors.New("resultado de origem confirmado não encontrado")
 		}

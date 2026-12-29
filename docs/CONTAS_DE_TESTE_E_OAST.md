@@ -14,6 +14,8 @@ Sem contas, os especialistas ainda podem trabalhar com fluxos anônimos. Os test
 
 Uma interação confirma que houve chamada de retorno. O agente ainda precisa relacioná-la à requisição de origem e demonstrar o impacto antes de registrar um achado.
 
-## Limite atual do bloqueio de escopo
+## Bloqueio de escopo na execução
 
-O despacho de especialistas e `task_account_http` conferem os ativos e hosts autorizados. O interceptor também bloqueia destinos explícitos fora do escopo em URLs de shell e campos de destino de MCPs, antes das regras editáveis de aprovação. A execução arbitrária de shell e de MCPs externos ainda não tem um bloqueio universal de rede: programas podem abrir conexões próprias sem passar pelo proxy do ARTEX. As regras do programa continuam vinculantes para os agentes, mas o operador não deve interpretar esse mecanismo como isolamento de rede do processo.
+O despacho de especialistas e `task_account_http` conferem os ativos e hosts autorizados. Bash, comandos e scripts personalizados e MCPs stdio locais executados por uma tarefa usam um namespace de rede sem saída direta. O acesso HTTP/HTTPS passa por um proxy da tarefa que verifica as regras de bloqueio e os alvos permitidos a cada pedido. Sem uma lista de alvos permitidos, o proxy recusa a conexão. O shell interativo fica indisponível nas tarefas. Programas que exigem TCP bruto não conseguem usar essa ponte.
+
+O HexStrike, o navegador, o Codex Mind e o Codex Sol/Daybreak dependem de serviços locais e permanecem fora desse namespace. MCPs HTTP/SSE remotos também permanecem fora dele. Nessas ferramentas, o interceptor verifica os destinos explícitos dos argumentos, mas essa verificação não isola a rede do serviço externo. Não trate o bloqueio delas como garantia de que todo acesso de rede foi filtrado pelo proxy da tarefa.

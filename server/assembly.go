@@ -10,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scopenet"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -83,7 +84,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
 				}
-				cl, err := connectMCP(ctx, m)
+				cl, err := connectMCPForTask(ctx, m, pg, agent.RunInfoFrom(ctx).TaskID)
 				if err != nil {
 					log.Printf("[mcp] falha na conexão com %s: %v", m.Name, err)
 					continue
@@ -287,22 +288,31 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\n需要【交互输入】的程序（msfconsole / ssh 交互登录 / mysql、psql、python 等 REPL / 密码或 yes/no 提示 / nc 反弹 shell）不要用 Bash（它没有 stdin、会卡住），改用 shell_open 开交互会话（用完 shell_close）。一次性、非交互命令仍用 Bash。"
 	agent.ToolResolve = func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+		runInfo := agent.RunInfoFrom(ctx)
+		wrapNetwork := func(t actool.CoreTool) actool.CoreTool {
+			if t.Name() == "Bash" && runInfo.TaskID > 0 {
+				return scopenet.WrapBash(t, pg, runInfo.TaskID)
+			}
+			return t
+		}
 		rows, err := pg.ListTools()
 		if err != nil {
-			log.Printf("[tools] falha ao ler tabela de ferramentas, liberando pelo padrão do código: %v", err)
+			log.Printf("[tools] falha ao ler tabela de ferramentas: %v", err)
+			for index, tool := range tools {
+				tools[index] = wrapNetwork(tool)
+			}
 			return tools
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
 			byKey[t.Key] = t
 		}
-		runInfo := agent.RunInfoFrom(ctx)
 		resolve := func(t actool.CoreTool, row *db.Tool) actool.CoreTool {
 			var schema map[string]any
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
 			}
-			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			return meterTool(agent.DecorateTool(wrapNetwork(t), row.Description, schema), pg, row.Key, agentKey, runInfo)
 		}
 		out := tools[:0:0]
 		for _, t := range tools {

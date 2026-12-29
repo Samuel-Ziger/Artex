@@ -53,10 +53,20 @@ func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) erro
 	if err = lockSideParent(ctx, tx, s.Parent); err != nil {
 		return err
 	}
+	// A conversation owns its checkpoint when both conversation and task context
+	// are present (for example, a specialist working on a task). The task fields
+	// remain in the JSON snapshot, but the relational parent must follow Key(),
+	// which selects the conversation. The table's ownership constraint requires
+	// those relational references to be mutually exclusive.
+	conversationID := s.Parent.ConversationID
+	taskID, explorationID, intentID := s.Parent.TaskID, s.Parent.ExplorationID, s.Parent.IntentID
+	if conversationID > 0 {
+		taskID, explorationID, intentID = 0, 0, 0
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
 WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
-		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)))
+		s.Parent.Key(), nullableSideID(conversationID), nullableSideID(taskID), nullableSideID(explorationID), nullableSideID(intentID), s.RunID, s.Version, string(jsonbClean(b)))
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,9 @@ func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, r
 	if err != nil || taskID <= 0 {
 		return true, ""
 	}
+	if toolName == "shell_open" || toolName == "shell_send" {
+		return false, "shell interativo indisponível em tarefas com isolamento de rede; use Bash com comando não interativo"
+	}
 	if toolName != "Bash" && toolName != "shell_open" && toolName != "shell_send" && toolName != "WebFetch" && !strings.HasPrefix(toolName, "mcp__") {
 		return true, ""
 	}

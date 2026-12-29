@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scopenet"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -357,7 +360,11 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	return actool.NewBash().Call(ctx, bashIn, tc)
+	bash := actool.NewBash()
+	if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		return scopenet.WrapBash(bash, s.m.pg, taskID).Call(ctx, bashIn, tc)
+	}
+	return bash.Call(ctx, bashIn, tc)
 }
 
 // ---------- script(仅 Python):临时文件 + stdin JSON + env ----------
@@ -380,7 +387,13 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		sessionEnv = tc.Env
 	}
-	body, err := execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
+	var body string
+	var err error
+	if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		body, err = execPythonInScope(ctx, s.m.pg, taskID, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
+	} else {
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
+	}
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -429,6 +442,55 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	return body, nil
 }
 
+// execPythonInScope keeps custom Python tools behind the same kernel network
+// namespace and task proxy used by Bash. The script file stays in the writable
+// run directory, while the rest of the host filesystem is read-only.
+func execPythonInScope(ctx context.Context, database *db.DB, taskID int64, interp, key, code string, params map[string]any, workDir string, sessionEnv []string, timeout time.Duration) (string, error) {
+	toolsDir := filepath.Join(workDir, ".tools")
+	if err := os.MkdirAll(toolsDir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(toolsDir, key+"-*.py")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.WriteString(code); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	proxy, err := scopenet.New(database, taskID)
+	if err != nil {
+		return "", err
+	}
+	defer proxy.Close()
+	cmd, err := scopenet.Command(runCtx, proxy.SocketPath, workDir, sessionEnv, interp, tmp)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range params {
+		if sv, ok := scalarStr(v); ok {
+			cmd.Env = append(cmd.Env, "TOOL_"+strings.ToUpper(k)+"="+sv)
+		}
+	}
+	pj, _ := json.Marshal(params)
+	cmd.Stdin = bytes.NewReader(pj)
+	out, err := cmd.CombinedOutput()
+	body := string(out)
+	if runCtx.Err() == context.DeadlineExceeded {
+		body += "\n[tempo limite excedido]"
+	} else if err != nil {
+		body += "\n[falha: " + err.Error() + "]"
+	}
+	return body, nil
+}
+
 // ---------- http:原生请求 + 代理 ----------
 
 func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
@@ -456,7 +518,20 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	if tr := s.httpProxyTransport(spec); tr != nil {
+	if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		proxy, err := scopenet.New(s.m.pg, taskID)
+		if err != nil {
+			return actool.Errorf("proxy de escopo indisponível: " + err.Error()), nil
+		}
+		defer proxy.Close()
+		proxyURL := &url.URL{Scheme: "http", Host: "artex-scope-proxy"}
+		client.Transport = &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", proxy.SocketPath)
+			},
+		}
+	} else if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
 	}
 	resp, err := client.Do(req)

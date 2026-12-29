@@ -141,6 +141,21 @@ func TestSpecialistFindingRequiresIndependentValidation(t *testing.T) {
 	if err := d.RequireIndependentSpecialistValidation(task.ID, child); err == nil {
 		t.Fatal("aceitou intenção derivada sem validação")
 	}
+	crossIntentValidator, created, err := d.CreateTaskSpecialistDispatch(TaskSpecialistDispatch{TaskID: task.ID, IntentID: child, AgentKey: "validador_independente", AssetIDs: []int64{assetID}, EvidenceNodeIDs: []int64{fact.NodeID}, Signal: "validação cruzada"})
+	if err != nil || !created {
+		t.Fatalf("validador cruzado: %v", err)
+	}
+	crossConv, err := d.CreateConversation("validador_independente", "validação cruzada", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartTaskSpecialistDispatch(crossIntentValidator.ID, crossConv.ID); err != nil {
+		t.Fatal(err)
+	}
+	crossDetails := json.RawMessage(fmt.Sprintf(`{"source_dispatch_id":%d}`, source.ID))
+	if _, err := d.RecordTaskSpecialistResult("validador_independente", TaskSpecialistResult{DispatchID: crossIntentValidator.ID, Category: "validacao_independente", Hypothesis: "outra intenção", Control: "controle", Variation: "variação", Expected: "sem acesso", Observed: "acesso", Status: "confirmado", EvidenceRefs: []string{"traffic:102"}, Details: crossDetails}); err == nil {
+		t.Fatal("aceitou origem de outra intenção na validação")
+	}
 	validator, created, err := d.CreateTaskSpecialistDispatch(TaskSpecialistDispatch{TaskID: task.ID, IntentID: intentID, AgentKey: "validador_independente", AssetIDs: []int64{assetID}, EvidenceNodeIDs: []int64{fact.NodeID}, Signal: "validar fluxo"})
 	if err != nil || !created {
 		t.Fatalf("validador: %v", err)

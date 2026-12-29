@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/mcphttp"
+	"github.com/Autumn-27/artex/scopenet"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -58,6 +61,71 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	default:
 		return nil, fmt.Errorf(trMsg(errMCPUnknownTransportFmt), m.Transport)
 	}
+}
+
+// connectMCPForTask isolates local stdio MCP subprocesses. The listed local
+// service bridges need their host-side backend (or the Codex service) and remain
+// behind the task's explicit tool-target gate.
+func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, taskID int64) (mcpClient, error) {
+	if taskID <= 0 || m.Transport != "stdio" || needsHostServiceNetwork(m.Name) {
+		return connectMCP(ctx, m)
+	}
+	if m.Command == "" {
+		return nil, errors.New(trMsg(errMCPStdioNoCommand))
+	}
+	proxy, err := scopenet.New(database, taskID)
+	if err != nil {
+		return nil, err
+	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		_ = proxy.Close()
+		return nil, err
+	}
+	cmd, err := scopenet.Command(ctx, proxy.SocketPath, workDir, nil, m.Command, jsonStrSlice(m.Args)...)
+	if err != nil {
+		_ = proxy.Close()
+		return nil, err
+	}
+	env := jsonStrMap(m.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	for _, pair := range cmd.Env {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY":
+			env[key] = value
+		}
+	}
+	client, err := mcp.NewStdioClient(ctx, m.Name, cmd.Path, env, cmd.Args[1:]...)
+	if err != nil {
+		_ = proxy.Close()
+		return nil, err
+	}
+	return &taskScopedMCPClient{mcpClient: client, proxy: proxy}, nil
+}
+
+func needsHostServiceNetwork(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "hexstrike", "codex-mind", "codex-sol-daybreak", "browser":
+		return true
+	}
+	return false
+}
+
+type taskScopedMCPClient struct {
+	mcpClient
+	proxy *scopenet.Proxy
+}
+
+func (c *taskScopedMCPClient) Close() error {
+	err := c.mcpClient.Close()
+	_ = c.proxy.Close()
+	return err
 }
 
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
