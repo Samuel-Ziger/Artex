@@ -242,6 +242,15 @@ func IsClaudeUsageLimitMessage(message string) bool {
 	return false
 }
 
+// IsCodexSessionExpiredMessage identifies a CLI login that cannot refresh its
+// access token. Another provider can serve this turn while the user signs in.
+func IsCodexSessionExpiredMessage(message string) bool {
+	message = strings.ToLower(message)
+	return strings.Contains(message, "access token could not be refreshed") &&
+		strings.Contains(message, "refresh token") &&
+		(strings.Contains(message, "revoked") || strings.Contains(message, "expired"))
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -263,7 +272,7 @@ func shouldFailover(ctx context.Context, err error) bool {
 	}
 	switch code := statusOf(err); {
 	case code == 0:
-		if IsClaudeUsageLimitMessage(msg) {
+		if IsClaudeUsageLimitMessage(msg) || IsCodexSessionExpiredMessage(msg) {
 			return true
 		}
 		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded_error"} {
@@ -292,7 +301,7 @@ func EligibleForFailover(ctx context.Context, err error) bool { return shouldFai
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
-	if IsClaudeUsageLimitMessage(err.Error()) {
+	if IsClaudeUsageLimitMessage(err.Error()) || IsCodexSessionExpiredMessage(err.Error()) {
 		return true
 	}
 	switch statusOf(err) {
