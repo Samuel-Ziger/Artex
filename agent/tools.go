@@ -1200,6 +1200,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
 				return actool.Errorf("goal_id 必须是本任务的目标节点（关联任务目标只读）"), nil
 			}
+			if isOperatorManagedGoal(goalNode) {
+				return actool.Errorf("Esta meta de exploração contínua é encerrada somente pelo operador em Concluir tarefa."), nil
+			}
 			evidenceNode, err := t.ts.GetNodeWithSources(ev)
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
 				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil

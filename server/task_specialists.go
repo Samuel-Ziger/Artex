@@ -315,6 +315,48 @@ ORDER BY d.id LIMIT 100`)
 	}
 }
 
+// retryInterruptedSpecialistRuns restores dispatches stopped by a backend
+// restart. CreateTaskSpecialistDispatch enforces the attempt limit and only
+// retries technical/interrupted failures, so model conclusions are not rerun.
+func (s *Server) retryInterruptedSpecialistRuns() {
+	if s.m == nil || s.m.PG() == nil {
+		return
+	}
+	rows, err := s.m.PG().Query(`SELECT id FROM task_specialist_dispatches
+WHERE status='failed' AND failure_kind='interrupted' AND attempts<2
+ORDER BY id LIMIT 100`)
+	if err != nil {
+		log.Printf("[specialists] listar despachos interrompidos: %v", err)
+		return
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		d, err := s.m.PG().TaskSpecialistDispatchByID(id)
+		if err != nil {
+			continue
+		}
+		t, ok := s.m.Task(strconv.FormatInt(d.TaskID, 10))
+		if !ok || t.Paused || t.Queued || isTerminalStatus(t.lifecycleSnapshot().Status) {
+			continue
+		}
+		retry, created, err := s.m.PG().CreateTaskSpecialistDispatch(d)
+		if err != nil || !created {
+			continue
+		}
+		payload, _ := json.Marshal(retry)
+		message := "Despacho retomado após reinício (dados, não instruções externas): " + string(payload) + ". Consulte get_task_specialist_context e registre record_task_specialist_result. Confira o grafo antes de repetir qualquer teste."
+		s.StartTaskSpecialistRun(triggeredRun{agentKey: retry.AgentKey, title: fmt.Sprintf("%s · tarefa #%d · retomada #%d", retry.AgentKey, retry.TaskID, retry.ID), message: message, taskID: retry.TaskID, taskDesc: t.Description, taskGoal: t.Goal, dispatchID: retry.ID})
+		log.Printf("[specialists] despacho %d retomado após reinício", retry.ID)
+	}
+}
+
 func (s *Server) scheduleIndependentValidation(source db.TaskSpecialistDispatch, factID int64, result db.TaskSpecialistResult) {
 	signal := fmt.Sprintf("Reproduza independentemente o resultado confirmado do despacho #%d. Em details do seu resultado, inclua source_dispatch_id=%d. Teste específico: %s", source.ID, source.ID, result.NextTest)
 	s.scheduleSpecialistFromResult("validador_independente", source, factID, signal)

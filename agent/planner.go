@@ -364,6 +364,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
+	continuousGoal := hasOperatorManagedGoal(ts)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
@@ -391,6 +392,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	if continuousGoal {
+		sysBody += "\n\nEsta tarefa tem uma meta de exploração contínua controlada pelo operador. Não use prove_goal para essa meta: ela permanece aberta até o operador usar Concluir tarefa. Prossiga por direções novas e autorizadas, priorizando validação reproduzível de falhas distintas. Um relatório parcial, uma rodada sem achados ou um resultado negativo não encerram a pesquisa. Não repita uma direção já coberta; se não houver direção nova segura e específica agora, aguarde evidência ou orientação nova."
+	}
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
@@ -458,8 +462,16 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			lead = "本轮是**定时巡检（心跳到点）**的唤醒,且当前**已没有任何 open 或 running 的意图**——没有 worker 在跑、也没有排队中的方向,探索已停摆。你**必须**在本轮产出一个或多个向目标推进、且与图中既有意图**互不重复**的新意图(不得产出 0 意图);先据下面的态势判定目标是否已达成,未达成则立即补方向："
 		}
 	}
+	if continuousGoal && len(triggers) == 0 {
+		if active, err := ts.HasActiveIntent(); err == nil && !active {
+			lead = "Rodada de revisão da exploração contínua: não há intenções em execução. Examine fatos, lacunas de cobertura e direções ainda não testadas. Crie intenções novas, específicas e autorizadas quando houver base concreta; se as direções conhecidas estiverem esgotadas, aguarde nova evidência sem repetir testes."
+		}
+	}
 	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。**硬底线：只要目标尚未达成、且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮就必须产出至少一个向目标推进的意图——此时没有在跑的 work 可等、也没有在排队的方向，产出 0 意图=任务停摆。仅当已有 open/running 意图在推进、或目标已达成时，本轮才可以不产出新意图。**" +
 		renderPlannerTodos(opts.Todos.List())
+	if continuousGoal {
+		input = lead + situational + "\n\nMeta contínua: encontre e valide novas falhas distintas dentro do escopo. Use add_intent para direções concretas ainda não cobertas. Não chame prove_goal para a meta controlada pelo operador. Se não houver uma direção nova segura agora, encerre apenas esta rodada sem criar intenção duplicada." + renderPlannerTodos(opts.Todos.List())
+	}
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
 	_, _, err = captureRun(ctx, opts, input,
