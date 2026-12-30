@@ -45,6 +45,15 @@ ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
 	return err
 }
 
+// TranslateSystemTool troca apenas textos conhecidos do catálogo original.
+// A comparação evita sobrescrever alterações concorrentes feitas na interface.
+func (d *DB) TranslateSystemTool(key, oldDesc, newDesc string, oldSchema, newSchema json.RawMessage) error {
+	_, err := d.Exec(`UPDATE tools SET description=$3, schema=$5, updated_at=now()
+WHERE key=$1 AND system AND description=$2 AND schema=$4::jsonb`,
+		key, oldDesc, newDesc, oldSchema, newSchema)
+	return err
+}
+
 // AddAgentToToolBinding adds an agent key to the given tools' `agents` arrays if
 // not already present (idempotent). Used to give the built-in Auto agent its
 // default toolset on existing DBs.

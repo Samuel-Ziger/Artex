@@ -91,7 +91,14 @@ func TestOpenSeed(t *testing.T) {
 	}
 	defer d.Close()
 
-	wantAgents := len(builtinAgents)
+	keys := map[string]bool{}
+	for _, a := range builtinAgents {
+		keys[a.key] = true
+	}
+	for _, a := range TaskSpecialists {
+		keys[a.Key] = true
+	}
+	wantAgents := len(keys)
 	var agents int
 	if err := d.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&agents); err != nil {
 		t.Fatal(err)

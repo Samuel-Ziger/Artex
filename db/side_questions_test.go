@@ -32,6 +32,41 @@ func sideFixture(t *testing.T) (*DB, sidequestion.Snapshot) {
 	return d, s
 }
 
+func TestSideSnapshotConversationWithTaskContext(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTask("checkpoint vinculado", "teste", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	conversation, err := d.CreateConversation("sqli", "especialista", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteConversation(conversation.ID) })
+	parent := sidequestion.Parent{ConversationID: conversation.ID, TaskID: task.ID, ExplorationID: task.ExplorationID}
+	snapshot := sidequestion.Snapshot{Parent: parent, RunID: 1, Version: 1, CapturedAt: time.Now().UTC(), Request: llm.CompletionRequest{Messages: []llm.Message{llm.UserText("contexto da tarefa")}}}
+	if err := d.SaveSideSnapshot(t.Context(), snapshot); err != nil {
+		t.Fatalf("persistir checkpoint híbrido: %v", err)
+	}
+	var conversationID int64
+	var taskID, explorationID, intentID *int64
+	if err := d.QueryRow(`SELECT conversation_id,task_id,exploration_id,intent_id FROM side_question_sessions WHERE session_key=$1`, parent.Key()).Scan(&conversationID, &taskID, &explorationID, &intentID); err != nil {
+		t.Fatal(err)
+	}
+	if conversationID != conversation.ID || taskID != nil || explorationID != nil || intentID != nil {
+		t.Fatalf("dono relacional incorreto: conversation=%d task=%v exploration=%v intent=%v", conversationID, taskID, explorationID, intentID)
+	}
+	restored, err := d.SideSnapshot(t.Context(), parent.Key())
+	if err != nil || restored == nil || restored.Parent != parent {
+		t.Fatalf("contexto original perdido no checkpoint: %+v, %v", restored, err)
+	}
+}
+
 func TestSideHistoryIdempotencyPagingAndRecovery(t *testing.T) {
 	d, s := sideFixture(t)
 	ctx := t.Context()
