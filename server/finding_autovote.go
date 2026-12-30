@@ -51,7 +51,10 @@ func (s *Server) maybeAutoVoteFinding(ctx context.Context, findingID int64, poeL
 
 	go func() {
 		time.Sleep(3 * time.Second)
-
+		if code, why := s.retestUnavailable(); code != 0 {
+			log.Printf("[neuroartex-autovote] retest indisponivel para finding %d: %s", findingID, why)
+			return
+		}
 		notes := fmt.Sprintf("[NeuroArtex Auto-Vote] %s. Re-verify this finding independently with a negative control.", reason)
 		retest, conv, created, err := s.m.pg.CreateFindingRetest(ctx, findingID, notes)
 		if err != nil {
@@ -62,5 +65,10 @@ func (s *Server) maybeAutoVoteFinding(ctx context.Context, findingID int64, poeL
 			return
 		}
 		log.Printf("[neuroartex-autovote] retest %d (conv %d) for finding %d: %s", retest.ID, conv.ID, findingID, reason)
+		busyKey := s.convBusyKey(conv.ID)
+		s.chatMu.Lock()
+		s.chatBusy[busyKey] = true
+		s.chatMu.Unlock()
+		s.runConversation(conv, retest.InitialMessage(), busyKey)
 	}()
 }

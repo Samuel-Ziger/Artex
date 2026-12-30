@@ -1622,6 +1622,8 @@ func (m *Manager) createTaskWithContext(ctx context.Context, description, goal s
 		return nil, err
 	}
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+	t.Guard.WithRisk(guard.NewRiskEvaluator(m.pg))
+	t.assessmentIdentity = m.taskUserAgents[t.ID]
 	if finalize != nil {
 		finalize(t)
 	}

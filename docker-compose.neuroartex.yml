@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   neuroartex:
     build:
@@ -14,7 +12,7 @@ services:
       - DB_PORT=5432
       - DB_NAME=neuroartex
       - DB_USER=neuroartex
-      - DB_PASS=neuroartex
+      - DB_PASS=${NEUROARTEX_DB_PASS:-neuroartex}
       - NEXT_PUBLIC_API_URL=http://localhost:8080
     depends_on:
       postgres:
@@ -32,9 +30,9 @@ services:
     environment:
       POSTGRES_DB: neuroartex
       POSTGRES_USER: neuroartex
-      POSTGRES_PASSWORD: neuroartex
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${NEUROARTEX_DB_PASS:-neuroartex}
+    # Sem ports: Postgres fica so na rede interna neuroartex-net (o app usa
+    # DB_HOST=postgres). Para psql local: docker exec -it neuroartex-db psql -U neuroartex
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:

@@ -159,9 +159,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 	ro := toolAnnotations{ReadOnlyHint: true}
 	wr := toolAnnotations{ReadOnlyHint: false}
 
-	return &mcpServer{
-		client: client,
-		tools: []mcpTool{
+	allTools := []mcpTool{
 			// === Core ARTEX tools ===
 			{Name: "neuroartex_health", Description: "Check NeuroArtex server health, version, and build info.", InputSchema: obj(map[string]any{}), Annotations: ro},
 			{Name: "neuroartex_list_companies", Description: "List companies with IDs, scopes, and asset counts.", InputSchema: obj(map[string]any{}), Annotations: ro},
@@ -224,8 +222,28 @@ func newMCPServer(client *apiClient) *mcpServer {
 			// === Skills & Agents ===
 			{Name: "neuroartex_skills_list", Description: "List available offensive skills and agent definitions.", InputSchema: obj(map[string]any{"category": str("optional category filter")}), Annotations: ro},
 			{Name: "neuroartex_agents_list", Description: "List available autonomous agent definitions from agents_md.", InputSchema: obj(map[string]any{"category": str("optional: ai, chains, code, container, infra, mobile, recon, vulns, meta")}), Annotations: ro},
-		},
 	}
+	// Por padrao anunciamos so as tools com rota real no backend. C2, mobile,
+	// workers e workflows dependem de rotas/servicos ainda nao religados; defina
+	// NEUROARTEX_MCP_EXPERIMENTAL=1 para expo-las no tools/list.
+	experimental := func(name string) bool {
+		for _, p := range []string{"neuroartex_c2_", "neuroartex_mobile_", "neuroartex_emulator_", "neuroartex_frida_", "neuroartex_ida_", "neuroartex_workers_", "neuroartex_workflow_"} {
+			if strings.HasPrefix(name, p) {
+				return true
+			}
+		}
+		return false
+	}
+	tools := allTools
+	if os.Getenv("NEUROARTEX_MCP_EXPERIMENTAL") == "" {
+		tools = tools[:0]
+		for _, t := range allTools {
+			if !experimental(t.Name) {
+				tools = append(tools, t)
+			}
+		}
+	}
+	return &mcpServer{client: client, tools: tools}
 }
 
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {

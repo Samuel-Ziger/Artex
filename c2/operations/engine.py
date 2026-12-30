@@ -1,4 +1,4 @@
-import json, os, time, subprocess, hashlib, base64, random, string
+import json, os, time, subprocess, shutil, hashlib, base64, random, string
 from typing import Optional, Dict, List, Any
 
 
@@ -410,14 +410,12 @@ class C2OperationsEngine:
         installed = []
         missing = []
         for tool in tools:
-            try:
-                r = subprocess.run(f"which {tool} 2>/dev/null", shell=True,
-                                   capture_output=True, text=True, timeout=3)
-                if r.returncode == 0 and r.stdout.strip():
-                    installed.append({"tool": tool, "path": r.stdout.strip()})
-                else:
-                    missing.append(tool)
-            except Exception:
+            # shutil.which: Python puro, sem shell — elimina a injecao de comando
+            # (o antigo `which {tool}` com shell=True interpolava input nao validado).
+            path = shutil.which(str(tool))
+            if path:
+                installed.append({"tool": tool, "path": path})
+            else:
                 missing.append(tool)
 
         return {"installed": installed, "missing": missing, "total": len(tools)}

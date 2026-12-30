@@ -134,7 +134,7 @@ var commandPatterns = []struct {
 	},
 	{
 		id: "env_dump", title: "dumps the process environment", level: LevelMedium, weight: 0.4,
-		needles: []string{"env", "printenv", "set -o posix", "export -p"},
+		needles: []string{"printenv", "set -o posix", "export -p"},
 	},
 	{
 		id: "credential_exfil", title: "sends local data to a remote host", level: LevelCritical, weight: 0.75,

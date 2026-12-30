@@ -10,6 +10,11 @@ from adapters.base import expand_env, C2Error
 from adapters.sliver import SliverAdapter
 from adapters.adaptix import AdaptixAdapter
 from adapters.cobaltstrike import CobaltStrikeAdapter
+from adapters.havoc import HavocAdapter
+from adapters.mythic import MythicAdapter
+from adapters.bruteratel import BruteRatelAdapter
+from adapters.metasploit import MetasploitAdapter
+from adapters.empire import EmpireAdapter
 from adapters.generic_http import GenericHttpAdapter
 
 ADAPTER_CLASSES = {
@@ -19,6 +24,13 @@ ADAPTER_CLASSES = {
     "cobaltstrike": CobaltStrikeAdapter,
     "cobalt-strike": CobaltStrikeAdapter,
     "cs": CobaltStrikeAdapter,
+    "havoc": HavocAdapter,
+    "mythic": MythicAdapter,
+    "bruteratel": BruteRatelAdapter,
+    "brc4": BruteRatelAdapter,
+    "metasploit": MetasploitAdapter,
+    "msf": MetasploitAdapter,
+    "empire": EmpireAdapter,
     "generic_http": GenericHttpAdapter,
     "generic": GenericHttpAdapter,
     "http": GenericHttpAdapter,
@@ -31,6 +43,24 @@ def load_adapters(config_path):
     default = raw.get("default") or raw.get("_default")
     if isinstance(raw.get("adapters"), dict):
         mapping = raw["adapters"]
+    elif isinstance(raw.get("adapters"), list):
+        # Forma gravada pela UI Go (server/neuroartex_c2_api.go): lista de
+        # {name, framework, url, token, enabled}. Converte para o dict que os
+        # adapters esperam (kind/base_url/token), ignorando os desabilitados.
+        mapping = {}
+        for entry in raw["adapters"]:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("enabled") is False:
+                continue
+            name = entry.get("name") or entry.get("framework")
+            if not name:
+                continue
+            mapping[name] = {
+                "kind": entry.get("framework") or entry.get("kind") or name,
+                "base_url": entry.get("url") or entry.get("base_url"),
+                "token": entry.get("token"),
+            }
     else:
         mapping = {k: v for k, v in raw.items() if isinstance(v, dict) and not k.startswith("_")}
     adapters = {}

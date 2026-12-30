@@ -1,10 +1,10 @@
-FROM golang:1.23-bookworm AS go-builder
+FROM golang:1.26-bookworm AS go-builder
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /neuroartex ./cmd/server/main.go && \
-    CGO_ENABLED=0 go build -o /neuroartex-mcp ./cmd/neuroartex-mcp-server/main.go
+RUN CGO_ENABLED=0 go build -o /neuroartex ./cmd/artex && \
+    CGO_ENABLED=0 go build -o /neuroartex-mcp ./cmd/neuroartex-mcp-server
 
 FROM node:22-bookworm AS web-builder
 WORKDIR /web
@@ -60,16 +60,12 @@ COPY agents_md/ /app/agents_md/
 COPY mcp/ /app/mcp/
 COPY c2/ /app/c2/
 COPY config.example.json /app/config.json
-COPY deep/ /app/deep/
-COPY gates/ /app/gates/
-COPY voting/ /app/voting/
-COPY planner/ /app/planner/
-COPY memory/ /app/memory/
-COPY learning/ /app/learning/
+# Removidos os COPY de deep/gates/voting/planner/memory/learning: diretórios da
+# Phase 6 que não existem no merge (quebravam o build).
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
+    CMD curl -f http://localhost:8080/api/health || exit 1
 
 EXPOSE 8080 3333
 
