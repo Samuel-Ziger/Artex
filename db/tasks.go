@@ -420,10 +420,10 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 			return nil, fmt.Errorf("create task credential: %w", err)
 		}
 	}
-	if err := insertTaskInitialScopes(d, tx, t.ID, opts.InitialScopes); err != nil {
+	if err := insertTaskInitialScopes(d, tx.Tx, t.ID, opts.InitialScopes); err != nil {
 		return nil, err
 	}
-	if err := insertTaskTestAccounts(tx, t.ID, opts.TestAccounts); err != nil {
+	if err := insertTaskTestAccounts(tx.Tx, t.ID, opts.TestAccounts); err != nil {
 		return nil, err
 	}
 	if len(opts.LLMProfileIDs) == 0 {

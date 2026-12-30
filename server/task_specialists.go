@@ -252,7 +252,7 @@ func (s *Server) recordTaskSpecialistResult(ctx context.Context, in json.RawMess
 		if t, ok := s.m.Task(strconv.FormatInt(dispatch.TaskID, 10)); ok {
 			t.Notify()
 			if stored.HintID > 0 {
-				t.NotifyHint([]string{result.NextTest})
+				t.NotifyHint("specialist", []string{result.NextTest})
 			}
 		}
 	}
@@ -345,7 +345,7 @@ ORDER BY d.id LIMIT 100`)
 			s.scheduleFollowOnSpecialist(dispatch, stored.NodeID, result)
 			t.Notify()
 			if stored.HintID > 0 {
-				t.NotifyHint([]string{result.NextTest})
+				t.NotifyHint("specialist", []string{result.NextTest})
 			}
 		}
 		log.Printf("[specialists] despacho %d recuperado no grafo", c.id)

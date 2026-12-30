@@ -84,7 +84,7 @@ func parseEngagementTarget(raw string) (TaskScope, TaskInterceptRuleInput, strin
 	}
 	switch parsed.Kind {
 	case "domain":
-		host, err := scopeHostname(value)
+		host, _, err := scopeHostname(value)
 		if err != nil {
 			return scope, rule, "", err
 		}

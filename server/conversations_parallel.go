@@ -76,7 +76,7 @@ func (s *Server) runParallelConversation(ctx context.Context, c *db.Conversation
 	}
 	compareCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	comparison, err := streamCollectText(compareCtx, prov, "Compare duas análises independentes de uma tarefa autorizada. Aponte concordâncias, diferenças e lacunas. Não invente evidências nem execute ferramentas. Se houver discordância, marque a conclusão como pendente de validação. Responda em português do Brasil.", body.String())
+	comparison, err := streamCollectText(compareCtx, prov, "Compare duas análises independentes de uma tarefa autorizada. Aponte concordâncias, diferenças e lacunas. Não invente evidências nem execute ferramentas. Se houver discordância, marque a conclusão como pendente de validação. Responda em português do Brasil.", body.String(), 4096)
 	if err != nil {
 		comparison = "Comparação automática indisponível: " + err.Error() + "\n" + body.String()
 	}

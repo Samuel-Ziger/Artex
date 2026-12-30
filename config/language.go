@@ -55,8 +55,10 @@ func Language() string {
 	if v := NormalizeLanguage(os.Getenv("ARTEX_LANG")); v != "" {
 		return v
 	}
-	if v := NormalizeLanguage(Load().Language); v != "" {
-		return v
+	if cfg, err := Load(); err == nil {
+		if v := NormalizeLanguage(cfg.Language); v != "" {
+			return v
+		}
 	}
 	return DefaultLanguage
 }

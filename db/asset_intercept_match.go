@@ -342,17 +342,6 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string, allowPerLabel b
 				}
 			}
 		}
-	case "domain_suffix":
-		base := strings.ToLower(strings.TrimPrefix(p, "."))
-		if !strings.Contains(base, ".") {
-			return "", false
-		}
-		suffix := "." + base
-		for _, d := range domains {
-			if strings.HasSuffix(strings.ToLower(strings.TrimSpace(d)), suffix) {
-				return d, true
-			}
-		}
 	case "fuzzy_ip":
 		// A substring of the address as written and of its canonical form, so
 		// "0:0:0:0:0:0:0:1" and "::0001" meet a "::1" rule. A pattern that is a

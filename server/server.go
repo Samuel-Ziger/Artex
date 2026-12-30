@@ -1842,7 +1842,7 @@ func (s *Server) finishTaskManually(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
-	won, err := s.m.SetTaskStatusGuarded(t.ID, "done")
+	won, err := s.m.SetTaskStatusGuarded(t.ID, "done", "")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

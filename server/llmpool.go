@@ -420,7 +420,7 @@ func (s *Server) providerForAgentRoute(agentKey string, headID int64, prov llm.P
 		if err != nil || p == nil {
 			continue
 		}
-		if member := s.poolMember(p, llmpool.RankActive-1-i); member != nil {
+		if member := s.poolMember(p, llmpool.RankActive-1-i, s.retryPolicy(), nil); member != nil {
 			members = append(members, member)
 		}
 	}
