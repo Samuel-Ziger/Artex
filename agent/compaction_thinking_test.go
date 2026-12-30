@@ -3,15 +3,37 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
-	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/db"
 )
+
+// writeAnthropicStreamText emits a minimal Anthropic SSE turn. compress streams,
+// so these mock servers must reply with event-stream chunks (as the real
+// provider expects), not a single non-streaming JSON body. A non-empty
+// stopReason is sent via message_delta (e.g. "max_tokens" to exercise the
+// truncation guard); "end_turn"/"" leaves it unset.
+func writeAnthropicStreamText(w http.ResponseWriter, text, stopReason string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	textJSON, _ := json.Marshal(text)
+	fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n")
+	fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+	fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", textJSON)
+	if stopReason != "" && stopReason != "end_turn" {
+		stopJSON, _ := json.Marshal(stopReason)
+		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":%s},\"usage\":{\"output_tokens\":6}}\n\n", stopJSON)
+	}
+	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
 
 func sampleCompactionInputs() (*coldGraph, block, map[int64]*db.Node) {
 	n1 := &db.Node{ID: 10, Kind: db.KindIntent, State: "done", Payload: json.RawMessage(`{"summary":"Scan /api/login"}`)}
@@ -49,8 +71,7 @@ func TestCompactorCompressDoesNotSendThinkingDisabled(t *testing.T) {
 			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"To turn thinking off on this model, send \"thinking\": {\"type\": \"between_tools\"} instead of {\"type\": \"disabled\"}. The model does not think before responding."}}`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Consolidated summary (#10,#11)."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":6}}`))
+		writeAnthropicStreamText(w, "Consolidated summary (#10,#11).", "end_turn")
 	}))
 	defer srv.Close()
 
@@ -113,8 +134,7 @@ func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
 			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"unexpected thinking mode"}}`))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"text","text":"Summary via between_tools (#10,#11)."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":6}}`))
+		writeAnthropicStreamText(w, "Summary via between_tools (#10,#11).", "end_turn")
 	}))
 	defer srv.Close()
 
@@ -147,8 +167,7 @@ func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
 
 func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"Partial digest cut off mid-"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1500}}`))
+		writeAnthropicStreamText(w, "Partial digest cut off mid-", "max_tokens")
 	}))
 	defer srv.Close()
 

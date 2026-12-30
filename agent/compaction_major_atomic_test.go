@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -24,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/db"
 )
 
 type majorFakeState struct {
@@ -593,4 +594,8 @@ func TestMajorCompactionChangedWhilePreparing(t *testing.T) {
 	if !c.major(t.Context(), s) || !c.major(t.Context(), s) || state.calls != 2 {
 		t.Fatalf("expected one retry and then reuse, calls=%d", state.calls)
 	}
+}
+
+func (p majorFakeProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
 }

@@ -42,8 +42,7 @@ func TestCompactorCompressMaxTokensFollowsLargerProfileCap(t *testing.T) {
 				mu.Lock()
 				got = m["max_tokens"]
 				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Consolidated summary (#10,#11)."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":6}}`))
+				writeAnthropicStreamText(w, "Consolidated summary (#10,#11).", "end_turn")
 			}))
 			defer srv.Close()
 

@@ -31,10 +31,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BaaRai/NeuroArtex/db"
-	"github.com/BaaRai/NeuroArtex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/llmpolicy"
 )
 
 // Compactor performs background cold-node compaction for many explorations.
@@ -878,10 +878,13 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
 		MaxTokens: c.maxTokens(),
 	}
-	msg, stop, _, err := c.prov.Complete(ctx, req)
+	// Stream rather than Complete: the CLI-backed providers (codex-cli,
+	// claude-cli, chatgpt-plan) only implement Stream and error out of Complete.
+	// Streaming also works for the native providers.
+	text, stop, err := streamCompletionText(ctx, c.prov, req)
 	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 		req.Thinking = "between_tools"
-		msg, stop, _, err = c.prov.Complete(ctx, req)
+		text, stop, err = streamCompletionText(ctx, c.prov, req)
 	}
 	if err != nil {
 		return "", err
@@ -889,11 +892,32 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 	if stop == "max_tokens" || stop == "length" {
 		return "", fmt.Errorf("compaction summary truncated (%s)", stop)
 	}
-	body := strings.TrimSpace(msg.Text())
+	body := strings.TrimSpace(text)
 	if body == "" {
 		return "", fmt.Errorf("o modelo retornou um resumo vazio")
 	}
 	return body, nil
+}
+
+// streamCompletionText runs a one-shot streaming completion and returns the
+// accumulated assistant text and the final stop reason. It lets the compactor
+// work with streaming-only providers (the CLI-backed ones) while keeping the
+// truncation and thinking-retry handling the Complete path had.
+func streamCompletionText(ctx context.Context, prov llm.Provider, req llm.CompletionRequest) (string, string, error) {
+	var text strings.Builder
+	var stop string
+	for ev, err := range prov.Stream(ctx, req) {
+		if err != nil {
+			return "", "", err
+		}
+		if ev.StopReason != "" {
+			stop = ev.StopReason
+		}
+		if ev.Type == llm.SETextDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	return text.String(), stop, nil
 }
 
 // compressionSystem is the compactor's full system prompt: the §4 body prompt plus

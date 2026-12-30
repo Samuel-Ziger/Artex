@@ -5,14 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/db"
 )
 
 type probeCompactionProvider struct {
@@ -488,4 +489,40 @@ func (p *cancelThenSucceedProvider) Complete(context.Context, llm.CompletionRequ
 	p.cancel()
 	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("summary")}}
 	return msg, "end_turn", llm.Usage{}, nil
+}
+
+// streamFromComplete adapts a Complete-only fake provider into the single
+// streaming turn the compactor now consumes (compress streams), preserving the
+// fake's call counting, delays and errors under the Stream path.
+func streamFromComplete(msg llm.Message, stop string, usage llm.Usage, err error) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: msg.Text()}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: stop, Usage: usage}, nil)
+	}
+}
+
+func (p *probeCompactionProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
+}
+
+func (p *cancellationProbeProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
+}
+
+func (p *barrierCompactionProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
+}
+
+func (p *partialSuccessProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
+}
+
+func (p *cancelThenSucceedProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamFromComplete(p.Complete(ctx, req))
 }

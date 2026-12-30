@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
+	acperm "github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/cvss"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/knowledge"
-	acperm "github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
@@ -1282,12 +1282,14 @@ func compactNode(n *db.Node) map[string]any {
 	addProofState(m, n, p)
 	// A specialist's fact records the result of an investigation. Its graph
 	// state is confirmed even when the hypothesis itself is only inferred or
-	// inconclusive, so preserve that distinction in compact views.
-	if status, ok := p["status"].(string); ok && status != "" {
-		m["status"] = status
-	}
+	// inconclusive, so preserve that distinction in compact views — but only for
+	// specialist facts, so ordinary facts and hypotheses don't leak a raw status
+	// that addProofState already folds into state/subtype/close_reason.
 	if specialist, ok := p["specialist"].(string); ok && specialist != "" {
 		m["specialist"] = specialist
+		if status, ok := p["status"].(string); ok && status != "" {
+			m["status"] = status
+		}
 	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)

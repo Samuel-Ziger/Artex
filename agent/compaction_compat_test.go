@@ -3,11 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
+	"iter"
 	"sync/atomic"
 	"testing"
 
-	"github.com/BaaRai/NeuroArtex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/llmpolicy"
 )
 
 type markedCompatProvider struct {
@@ -16,9 +17,14 @@ type markedCompatProvider struct {
 	err   error
 }
 
-func (p *markedCompatProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+// compress streams, so the physical-call counter lives in Stream. Each attempt
+// yields p.err as the stream's terminal error, exercising the compactor's
+// standalone between_tools retry handling.
+func (p *markedCompatProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.calls.Add(1)
-	return llm.Message{}, "", llm.Usage{}, p.err
+	return func(yield func(llm.StreamEvent, error) bool) {
+		yield(llm.StreamEvent{}, p.err)
+	}
 }
 
 // When the server LLM runtime already retried a between_tools rejection, the
