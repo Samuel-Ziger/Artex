@@ -50,10 +50,14 @@ func TestMain(m *testing.M) {
 	}
 	// The server suite refuses to run against the application database: it needs a
 	// dedicated test database via ARTEX_TEST_PG_DSN whose name differs from ARTEX_PG_DSN.
+	// A re-exec test helper is exempt: the suite starts it via os.Args[0] (with
+	// -test.run) to probe one behavior in a fresh process, and it brings its own
+	// controlled environment — typically a dummy, unreachable ARTEX_PG_DSN its
+	// TestMain and NewManager give up on at once — so this guard must not refuse it.
 	liveDSN, _, liveErr := db.DSN()
 	testDSN := os.Getenv("ARTEX_TEST_PG_DSN")
 	if testDSN == "" {
-		if liveErr == nil {
+		if liveErr == nil && !isReExecTestHelper() {
 			fmt.Fprintln(os.Stderr, "testes do servidor recusados: configure ARTEX_TEST_PG_DSN com outro banco; ARTEX_PG_DSN é o banco da aplicação")
 			os.Exit(2)
 		}
@@ -84,6 +88,28 @@ func TestMain(m *testing.M) {
 	}
 	defer conn.Exec(`SELECT pg_advisory_unlock(7337741002)`) //nolint:errcheck
 	os.Exit(run())
+}
+
+// isReExecTestHelper reports whether this process is one of the server suite's
+// re-exec helper children: a fresh process the suite starts via os.Args[0] (with
+// -test.run) to probe one behavior in isolation. Each sets a dedicated sentinel
+// in the child's environment. These children manage their own database settings
+// (often a dummy, unreachable ARTEX_PG_DSN), so TestMain's application-database
+// guard must not refuse them. A new re-exec helper adds its sentinel here. The
+// sentinel names are duplicated as literals because each constant lives in a
+// build-tagged file, while this TestMain compiles on every platform.
+func isReExecTestHelper() bool {
+	for _, env := range []string{
+		"ARTEX_SEAL_TEST_HELPER",         // envseal_linux_test.go
+		"ARTEX_NNP_SHIM_HELPER",          // execpriv_shim_nnp_linux_test.go
+		"ARTEX_TEST_NORMA_RIPGREP_CHILD", // norma_ripgrep_unix_test.go
+		"ARTEX_SEARCH_ENV_CHILD",         // search_route_test.go
+	} {
+		if os.Getenv(env) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // skipWithoutDSN skips the test when neither ARTEX_PG_DSN nor a config file

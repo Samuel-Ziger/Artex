@@ -65,6 +65,13 @@ func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, r
 	if len(values) == 0 {
 		return true, ""
 	}
+	// The asset and task scope rules live in the database; with no database wired
+	// (tests, or a target-gate-only guard) there is nothing to enforce here. This
+	// stays a defense-in-depth check, so default to in-scope rather than panic on a
+	// nil handle. The tool-isolation blocks above do not touch the database.
+	if i.db == nil {
+		return true, ""
+	}
 	global, err := i.db.ListAssetInterceptRules()
 	if err != nil {
 		return false, "falha ao verificar bloqueios globais"
