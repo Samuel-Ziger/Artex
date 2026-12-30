@@ -363,7 +363,12 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "codex-cli" ||
+      profile?.format === "claude-cli" ||
+      profile?.format === "openrouter" ||
+      profile?.format === "deepseek" ||
+      profile?.format === "chatgpt-plan"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -435,6 +440,14 @@ function ProfileSheet({
   const { form, keyHint } = state;
   // Memory-only: credentials are never persisted to browser storage.
   const draft = React.useRef<ProfileForm | null>(null);
+  // Sign in with ChatGPT (Samuel): estado da sessao OAuth keyless.
+  const [cgpStatus, setCgpStatus] = React.useState<{
+    available: boolean;
+    connected: boolean;
+    email?: string;
+    error?: string;
+  } | null>(null);
+  const [cgpConnecting, setCgpConnecting] = React.useState(false);
   const {
     name,
     format,
@@ -472,6 +485,44 @@ function ProfileSheet({
 
   const setField = (patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>) =>
     dispatch({ type: "formFieldChanged", patch });
+
+  // Sign in with ChatGPT (Samuel): status + connect/disconnect keyless via OAuth.
+  const refreshChatGPTPlanStatus = React.useCallback(() => {
+    api
+      .chatGPTPlanStatus()
+      .then(setCgpStatus)
+      .catch(() => setCgpStatus(null));
+  }, []);
+  const connectChatGPTPlan = async () => {
+    setCgpConnecting(true);
+    try {
+      const { authorization_url } = await api.connectChatGPTPlan();
+      window.open(authorization_url, "artex-chatgpt-plan", "width=520,height=640");
+    } catch {
+      toast.error(t("Could not start the ChatGPT connection."));
+    } finally {
+      setCgpConnecting(false);
+    }
+  };
+  const disconnectChatGPTPlan = async () => {
+    try {
+      await api.disconnectChatGPTPlan();
+      toast.success(t("ChatGPT account disconnected."));
+    } catch {
+      toast.error(t("Could not disconnect the ChatGPT account."));
+    }
+    refreshChatGPTPlanStatus();
+  };
+  // Loads status when a chatgpt-plan profile is open; the OAuth popup posts back on success.
+  React.useEffect(() => {
+    if (!open || format !== "chatgpt-plan") return;
+    refreshChatGPTPlanStatus();
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === "artex-chatgpt-plan") refreshChatGPTPlanStatus();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [open, format, refreshChatGPTPlanStatus]);
 
   function extraBodyForRequest(): string | null {
     if (format !== "openai-responses") return "{}";
@@ -1223,9 +1274,27 @@ function ProfileSheet({
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
+                  const fmt = (preset ? "openai" : v) as ProfileFormat;
                   dispatch({
                     type: "formFieldChanged",
-                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
+                    // Defaults por formato (Samuel): endpoints fixos p/ openrouter/deepseek;
+                    // os keyless (codex/claude/chatgpt-plan) limpam base URL e key.
+                    patch: {
+                      compatPreset: preset,
+                      format: fmt,
+                      ...(fmt === "openrouter" && {
+                        baseUrl: "https://openrouter.ai/api/v1",
+                        ...(!model.trim() && { model: "openrouter/auto" }),
+                      }),
+                      ...(fmt === "deepseek" && {
+                        baseUrl: "https://api.deepseek.com",
+                        ...(!model.trim() && { model: "deepseek-flash" }),
+                      }),
+                      ...((fmt === "codex-cli" || fmt === "claude-cli" || fmt === "chatgpt-plan") && {
+                        baseUrl: "",
+                        apiKey: "",
+                      }),
+                    },
                   });
                 }}
               >
@@ -1239,6 +1308,11 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="codex-cli">{t("Codex CLI (local, no key)")}</SelectItem>
+                  <SelectItem value="claude-cli">{t("Claude CLI (local, no key)")}</SelectItem>
+                  <SelectItem value="chatgpt-plan">{t("Sign in with ChatGPT (keyless)")}</SelectItem>
+                  <SelectItem value="openrouter">OpenRouter</SelectItem>
+                  <SelectItem value="deepseek">DeepSeek</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1346,23 +1420,57 @@ function ProfileSheet({
             )}
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {format === "chatgpt-plan" ? (
+            <div className="grid gap-2">
+              <Label>{t("ChatGPT account")}</Label>
+              {cgpStatus?.connected ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                  <span className="truncate">
+                    {t("Connected")}
+                    {cgpStatus.email ? ` — ${cgpStatus.email}` : ""}
+                  </span>
+                  <Button type="button" variant="outline" size="sm" onClick={disconnectChatGPTPlan}>
+                    {t("Disconnect")}
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={connectChatGPTPlan}
+                    disabled={cgpConnecting || (cgpStatus != null && !cgpStatus.available)}
+                  >
+                    {cgpConnecting ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
+                    {t("Connect ChatGPT account")}
+                  </Button>
+                  <p className="text-muted-foreground text-xs">
+                    {cgpStatus && !cgpStatus.available
+                      ? cgpStatus.error || t("ChatGPT plan login is unavailable in this build.")
+                      : t("Sign in with your ChatGPT account (keyless, OAuth) — no API key needed.")}
+                  </p>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           {advancedSettings}
         </div>

@@ -1540,6 +1540,13 @@ export const api = {
       proxy,
       profile_id,
     }),
+  // ---- Sign in with ChatGPT (keyless OAuth, Samuel) ----
+  chatGPTPlanStatus: () =>
+    get<{ available: boolean; connected: boolean; email?: string; expires_at?: string; error?: string }>(
+      "/chatgpt-plan/status",
+    ),
+  connectChatGPTPlan: () => post<{ authorization_url: string }>("/chatgpt-plan/connect", {}),
+  disconnectChatGPTPlan: () => del<{ ok: boolean; warning?: string }>("/chatgpt-plan"),
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),
