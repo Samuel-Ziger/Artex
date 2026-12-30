@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/BaaRai/NeuroArtex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/llmpolicy"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped
@@ -344,7 +344,13 @@ func shouldFailover(ctx context.Context, err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, marker := range []string{"safeguard", "safety", "content_filter", "content policy", "policy violation", "refusal", "invalid prompt", "recusa", "política de segurança"} {
+	// A soft content/safety refusal — one that is NOT one of the specific provider
+	// refusal codes handled by the 400 case below (isContentPolicyRefusal) — fails
+	// identically on every model, so it must not burn a backup key. The specific
+	// codes (cyber_policy / content_policy_violation / invalid_prompt /
+	// content_filter) are deliberately absent from this list: those DO fail over,
+	// via the 400 case, because a different model may accept the same request.
+	for _, marker := range []string{"safeguard", "safety", "content policy", "policy violation", "recusa", "política de segurança"} {
 		if strings.Contains(msg, marker) {
 			return false
 		}
@@ -354,7 +360,7 @@ func shouldFailover(ctx context.Context, err error) bool {
 		if IsClaudeUsageLimitMessage(msg) || IsCodexSessionExpiredMessage(msg) {
 			return true
 		}
-		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded_error"} {
+		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "deadline exceeded", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded"} {
 			if strings.Contains(msg, marker) {
 				return true
 			}
