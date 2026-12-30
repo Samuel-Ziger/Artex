@@ -25,6 +25,9 @@ var wantPublicRoutes = []string{
 	"POST /api/auth/login",
 	"POST /api/auth/change-password",
 	"POST /api/auth/logout",
+	// Samuel: the ChatGPT Plan OAuth callback is hit by the provider redirect
+	// before the user has a session, so it is public like the other auth routes.
+	"GET /api/auth/chatgpt-plan/callback",
 	"GET /api/health",
 	"GET /api/ready",
 }
@@ -129,7 +132,11 @@ func rootRouteAllowed(method string, call *ast.CallExpr) bool {
 	if err != nil {
 		return false
 	}
-	return (method == "Handle" && pattern == "/api/") || (method == "HandleFunc" && pattern == "/")
+	// Samuel: /oast/{token} is the out-of-band interaction callback; external
+	// pentest targets must reach it unauthenticated, so it lives on root outside
+	// the /api surface rather than going through s.handle.
+	return (method == "Handle" && pattern == "/api/") ||
+		(method == "HandleFunc" && (pattern == "/" || pattern == "/oast/{token}"))
 }
 
 // The real handler answers 401 without a session for every authenticated
