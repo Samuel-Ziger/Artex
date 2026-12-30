@@ -49,7 +49,9 @@ func TestEngagementAllowRulesDoNotExpandDomainScope(t *testing.T) {
 		{"example.com", false},
 		{"another.example.com", false},
 		{"x.other.example.com", true},
-		{"other.example.com", false},
+		// *.X maps to a domain_suffix rule, which is apex-inclusive: the base
+		// domain other.example.com is in scope too, matching the intercept layer.
+		{"other.example.com", true},
 		{"x.other.example.com.attacker.test", false},
 	} {
 		decision := EvaluateAssetGate(nil, allow, []string{test.host}, nil, nil)
