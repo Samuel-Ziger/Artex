@@ -8,12 +8,12 @@ import (
 	"log"
 	"strings"
 
-	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/BaaRai/NeuroArtex/db"
 )
 
 // goalsDefaultTmpl is the built-in EDITABLE body (section [A]) of the goals-decomposer
@@ -54,12 +54,19 @@ Call set_goals to submit the results.`
 // on released DBs and can't be edited away — same pattern as the trafficTool tail.
 const goalsScopeTail = `
 
-**Registre o escopo de ativos autorizado**: extraia da descrição e do objetivo somente os alvos explicitamente indicados e use add_task_scope. Nunca amplie o escopo por inferência.
-- URL ou nome de host com subdomínio: kind=subdomain e value=nome completo do host. Para https://a1b2c3.lab.example.net/path, registre a1b2c3.lab.example.net, nunca example.net.
-- Domínio raiz sem subdomínio, ou autorização expressa para todos os subdomínios: kind=root_domain.
-- IP ou rede: kind=ip ou kind=cidr.
-- Não registre company nesta etapa. Indique em reason a frase que autoriza o alvo.
-Se não houver alvo explícito, não chame add_task_scope. Registre o escopo antes de set_goals.`
+**Extra duty: register the test asset scope**
+Besides decomposing goals, you must also identify the **explicitly stated test asset scope** from the "task goal / task description" and register it via add_task_scope (this task's ` + taskScopeLabel + `: the denominator of asset test coverage, and the root under which auto-added hosts count). **Minimal-scope principle: register only the one target the user explicitly named — never enlarge it on your own.**
+- The goal is a URL or a host-bearing address (e.g. https://xxx.example.com/path, app.example.com) → take its **full hostname**, kind=subdomain, value=full hostname.
+  Example: goal https://a1b2c3.lab.example.net/path → kind=subdomain, value=a1b2c3.lab.example.net (**not** example.net).
+  **Never** shrink a subdomain-bearing hostname to its root domain — registering all of example.com upon seeing xxx.example.com expands the scope beyond the user's target, violating the minimal-scope principle.
+- Only when the user gives a **bare root domain with no subdomain** (e.g. simply example.com), or explicitly says "the whole site / all subdomains / the entire domain" → use kind=root_domain, value=example.com.
+- A bare IP or network range → kind=ip / cidr, value=IP or CIDR.
+- Do **not** register a company scope (company) — the task has just been created and the asset system usually has no such company yet, so registration would fail; company-level scope is handled in the later plan phase.
+Other rules:
+- Only register scope **explicitly written in the goal/description**; never invent or infer unmentioned domains/IPs.
+- In reason, briefly state which sentence the entry is based on, for auditing.
+- If the goal/description contains no explicit asset scope, do **not** call add_task_scope.
+Register the scope via add_task_scope first (if any), then call set_goals to submit the goals.`
 
 // goalsSystem assembles the goals-decomposer system prompt: the rendered body
 // [A] (DB-overridable), the code-owned scope-extraction tail when add_task_scope

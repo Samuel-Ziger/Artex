@@ -13,15 +13,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/db"
-	"github.com/BaaRai/NeuroArtex/intercept"
-	"github.com/BaaRai/NeuroArtex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/intercept"
+	"github.com/BaaRai/NeuroArtex/traffic"
 )
 
 // Planner is the event-driven LLM planner (docs §4.3): each time the asset or
@@ -761,7 +761,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 }
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
-	body := renderSystem("planner", plannerDefaultTmplPt, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
 	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + plannerSpecialistDirective + offensiveEvidenceDirective + artifactSpec(workDir) + noiseProfileBlock() + langDirective(resolveOutputLang())
 }
 

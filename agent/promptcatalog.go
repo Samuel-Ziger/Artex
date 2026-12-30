@@ -160,12 +160,12 @@ Call update_finding_report(finding_id=<node_id>, report=<full Markdown>, evidenc
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
 	seeds := map[string]string{
-		"goals":             goalsDefaultTmplPt,
-		"planner":           plannerDefaultTmplPt,
-		"mainagent":         mainAgentDefaultTmplPt,
-		"worker":            workerDefaultTmplPt,
-		"auto":              autoDefaultTmplPt,
-		"pentest":           pentestDefaultTmplPt,
+		"goals":             goalsDefaultTmpl,
+		"planner":           plannerDefaultTmpl,
+		"mainagent":         mainAgentDefaultTmpl,
+		"worker":            workerDefaultTmpl,
+		"auto":              autoDefaultTmpl,
+		"pentest":           pentestDefaultTmpl,
 		"pesquisa_interna":  pesquisaInternaDefaultTmpl,
 		"steroids":          steroidsDefaultTmpl,
 		"js_apis":           jsAPIsDefaultTmpl,
