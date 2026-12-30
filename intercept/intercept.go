@@ -1112,16 +1112,15 @@ func JudgeReason(action, message string) string {
 }
 
 func judgeActionLabel(action string) string {
-	switch action {
-	case "allow":
-		return "allow"
-	case "deny":
-		return "block"
-	case "ask":
-		return "escalated to manual approval"
-	default:
-		return action
+	// Rotulo localizado (Samuel): segue o idioma de saida; "en" (redacao do Neuro)
+	// e o fallback, e por fim a chave crua. Tabela em label_i18n.go.
+	if v, ok := judgeActionLabels[judgeActionLang()][action]; ok {
+		return v
 	}
+	if v, ok := judgeActionLabels["en"][action]; ok {
+		return v
+	}
+	return action
 }
 
 type textSubject struct {
