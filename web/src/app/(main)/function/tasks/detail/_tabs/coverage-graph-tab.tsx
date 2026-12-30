@@ -13,7 +13,13 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
-import type { CoverageAssetRef, CoverageAssetRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
+import type {
+  CoverageAssetRef,
+  CoverageAssetRefs,
+  CoverageGraphEdge,
+  CoverageGraphNode,
+  VersionIntelligence,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { coverageGraphReducer, initCoverageGraphState } from "../_state/coverage-graph.reducer";
@@ -304,9 +310,11 @@ function AssetSheet({
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
   const [refs, setRefs] = React.useState<CoverageAssetRefs | null>(null);
+  const [versionIntel, setVersionIntel] = React.useState<VersionIntelligence | null>(null);
 
   React.useEffect(() => {
     setRefs(null);
+    setVersionIntel(null);
     if (!node?.asset_id) return;
     let cancelled = false;
     api
@@ -316,6 +324,14 @@ function AssetSheet({
       })
       .catch(() => {
         /* no refs or an error occurred: skip this section */
+      });
+    api
+      .taskAssetVersionIntelligence(taskId, node.asset_id)
+      .then((result) => {
+        if (!cancelled) setVersionIntel(result);
+      })
+      .catch(() => {
+        /* Sem observações ou erro temporário: mantém o painel do ativo. */
       });
     return () => {
       cancelled = true;
@@ -376,6 +392,90 @@ function AssetSheet({
                     <RefList title={t("Related intents")} items={refs.intents} />
                     <RefList title={t("Related facts")} items={refs.facts} />
                     <RefList title={t("Related findings")} items={refs.findings} />
+                  </section>
+                )}
+                {versionIntel && (versionIntel.observations.length > 0 || versionIntel.candidates.length > 0) && (
+                  <section className="flex flex-col gap-3 border-t pt-3">
+                    <h4 className="text-muted-foreground text-xs font-medium">Versões e CVEs candidatas</h4>
+                    {versionIntel.observations.slice(0, 5).map((observation) => (
+                      <div key={observation.id} className="rounded-md border p-2 text-xs">
+                        <div className="font-medium">
+                          {observation.product} {observation.upstream_version}
+                        </div>
+                        {(observation.distribution || observation.package_revision) && (
+                          <div className="text-muted-foreground mt-1">
+                            {[
+                              observation.distribution,
+                              observation.distribution_version,
+                              observation.package_name,
+                              observation.package_revision,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        )}
+                        <div className="text-muted-foreground mt-1">
+                          {observation.method} · {new Date(observation.observed_at).toLocaleString("pt-BR")}
+                        </div>
+                        <div className="mt-1 break-words">Evidência: {observation.evidence}</div>
+                        {Object.keys(observation.confidence).length > 0 && (
+                          <div className="text-muted-foreground mt-1">
+                            Confiança:{" "}
+                            {Object.entries(observation.confidence)
+                              .map(
+                                ([field, value]) =>
+                                  `${({ product: "produto", upstream_version: "versão", distribution: "distribuição", distribution_version: "versão da distribuição", package_name: "pacote", package_revision: "revisão do pacote" } as Record<string, string>)[field] ?? field}: ${{ observed: "observada", inferred: "inferida", unknown: "desconhecida" }[value]}`,
+                              )
+                              .join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {versionIntel.candidates.slice(0, 10).map((candidate) => (
+                      <div key={candidate.id} className="rounded-md border p-2 text-xs">
+                        <div className="flex items-center gap-2 font-medium">
+                          {candidate.cve_id}
+                          <Badge variant="outline">
+                            {
+                              { possible: "Possível", uncertain: "Incerta", not_applicable: "Não aplicável" }[
+                                candidate.applicability
+                              ]
+                            }
+                          </Badge>
+                          {candidate.kev && <Badge variant="outline">KEV</Badge>}
+                        </div>
+                        <div className="mt-1 break-words">{candidate.rationale}</div>
+                        {candidate.fixed_versions && <div className="mt-1">Correção: {candidate.fixed_versions}</div>}
+                        {candidate.conditions_to_check.length > 0 && (
+                          <div className="mt-1">A verificar: {candidate.conditions_to_check.join("; ")}</div>
+                        )}
+                        {candidate.verification_intent_id && (
+                          <div className="mt-1">Intenção #{candidate.verification_intent_id}</div>
+                        )}
+                        <div className="mt-1 flex flex-wrap gap-x-2">
+                          {candidate.sources.map((source) => (
+                            <a
+                              key={`${source.kind}:${source.url}`}
+                              href={source.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-primary underline"
+                            >
+                              {(
+                                {
+                                  vendor: "Fornecedor",
+                                  distribution: "Distribuição",
+                                  cve: "CVE",
+                                  nvd: "NVD",
+                                  osv: "OSV",
+                                  kev: "CISA KEV",
+                                } as Record<string, string>
+                              )[source.kind] ?? source.kind}
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </section>
                 )}
                 <section className="border-t pt-3">

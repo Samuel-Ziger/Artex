@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BaaRai/NeuroArtex/llmpolicy"
+	"github.com/BaaRai/NeuroArtex/llmpool"
 	"github.com/BaaRai/NeuroArtex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -116,6 +117,23 @@ type Config struct {
 	RedirectPolicy interface {
 		CheckRedirect(req *http.Request, via []*http.Request) error
 	}
+	// ChatGPTPlan selects OpenAI's Sign in with ChatGPT transport profile. The
+	// underlying provider remains Responses API, while this boundary injects a
+	// refreshed OAuth token and removes fields unsupported by plan-backed access.
+	ChatGPTPlan bool
+	// CodexCLI runs the local Codex session so Sol can use Daybreak Blue, Ultra,
+	// the user's configured MCP servers, and installed skills.
+	CodexCLI    bool
+	ClaudeCLI   bool
+	OpenRouter  bool
+	DeepSeek    bool
+	TokenSource BearerTokenSource
+}
+
+// BearerTokenSource deliberately exposes only a short-lived access token. The
+// provider never receives or persists the account's refresh token.
+type BearerTokenSource interface {
+	AccessToken(context.Context) (string, error)
 }
 
 // RetryConfig holds the retry parameters that travel with one LLM config. The
@@ -256,6 +274,8 @@ func FromEnv() (Config, bool) {
 	prov := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")))
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
+	openRouterKey := os.Getenv("OPENROUTER_API_KEY")
+	deepSeekKey := os.Getenv("DEEPSEEK_API_KEY")
 
 	if prov == "" {
 		switch {
@@ -263,6 +283,10 @@ func FromEnv() (Config, bool) {
 			prov = "anthropic"
 		case oaiKey != "":
 			prov = "openai"
+		case openRouterKey != "":
+			prov = "openrouter"
+		case deepSeekKey != "":
+			prov = "deepseek"
 		default:
 			return Config{}, false
 		}
@@ -282,6 +306,22 @@ func FromEnv() (Config, bool) {
 		c.APIKey = oaiKey
 		if c.Model == "" {
 			c.Model = "gpt-4o"
+		}
+	case "openrouter":
+		c.Format, c.OpenRouter, c.APIKey = llm.FormatOpenAI, true, openRouterKey
+		if c.BaseURL == "" {
+			c.BaseURL = "https://openrouter.ai/api/v1"
+		}
+		if c.Model == "" {
+			c.Model = "openrouter/auto"
+		}
+	case "deepseek":
+		c.Format, c.DeepSeek, c.APIKey = llm.FormatOpenAI, true, deepSeekKey
+		if c.BaseURL == "" {
+			c.BaseURL = "https://api.deepseek.com"
+		}
+		if c.Model == "" {
+			c.Model = "deepseek-flash"
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -340,6 +380,26 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}
+	case "openrouter":
+		c.Format = llm.FormatOpenAI
+		c.OpenRouter = true
+		if c.BaseURL == "" {
+			c.BaseURL = "https://openrouter.ai/api/v1"
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.Model == "" {
+			c.Model = "openrouter/auto"
+		}
+	case "deepseek":
+		c.Format = llm.FormatOpenAI
+		c.DeepSeek = true
+		if c.BaseURL == "" {
+			c.BaseURL = "https://api.deepseek.com"
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.Model == "" {
+			c.Model = "deepseek-flash"
+		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
 		// provider appends "/responses"; tolerate a full endpoint URL.
@@ -361,6 +421,20 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "codex-cli":
+		c.CodexCLI = true
+		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
+		if c.Model == "" {
+			c.Model = "gpt-6-sol"
+		}
+		c.ReasoningEffort = "ultra"
+	case "claude-cli":
+		c.ClaudeCLI = true
+		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
+		if c.Model == "" {
+			c.Model = "sonnet"
+		}
+		c.ReasoningEffort = "high"
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -385,6 +459,21 @@ func isFalsy(s string) bool {
 // Provider returns the short provider name
 // ("anthropic"/"openai"/"openai-responses"/"ollama").
 func (c Config) Provider() string {
+	if c.DeepSeek {
+		return "deepseek"
+	}
+	if c.OpenRouter {
+		return "openrouter"
+	}
+	if c.CodexCLI {
+		return "codex-cli"
+	}
+	if c.ClaudeCLI {
+		return "claude-cli"
+	}
+	if c.ChatGPTPlan {
+		return "chatgpt-plan"
+	}
 	switch c.Format {
 	case llm.FormatOpenAI:
 		return "openai"
@@ -420,6 +509,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	// Claude CLI runs the local session instead of an HTTP provider, so it needs
+	// no HTTP client built below — short-circuit before that setup.
+	if c.CodexCLI {
+		return newCodexCLIProvider(c)
+	}
+	if c.ClaudeCLI {
+		return newClaudeCLIProvider(c)
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -520,9 +617,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 }
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
-// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
+// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage. It also
+// treats Claude's own session/usage-limit notices (session, 5-hour and weekly
+// limits) as exhaustion, via llmpool.IsClaudeUsageLimitMessage, plus the
+// Chinese balance/quota phrasings the English matcher does not cover.
 func IsQuotaExhaustedMessage(message string) bool {
-	return llmpolicy.IsQuotaExhaustedMessage(message)
+	if llmpolicy.IsQuotaExhaustedMessage(message) || llmpool.IsClaudeUsageLimitMessage(message) {
+		return true
+	}
+	for _, marker := range []string{"余额不足", "额度不足", "额度已用尽", "欠费"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseExtraBody accepts only additional request fields, not fields that ARTEX

@@ -105,7 +105,10 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, _ string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedContentTail(body) + delegatedModeRule
+	// mainAgent is a pure orchestrator (no shell/file/HTTP tools), so Neuro's
+	// delegated-mode framing stays; Samuel's output-language tail is re-applied on
+	// top so the operator-facing reply is in the configured language (PT-BR).
+	return body + untrustedContentTail(body) + delegatedModeRule + langDirective(resolveOutputLang())
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if

@@ -103,17 +103,35 @@ func isOrchestrationChatAgent(agentKey string) bool {
 func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
-	if isOrchestrationChatAgent(agentKey) {
-		return body + delegatedModeRule
+	if agentKey == "auto" {
+		body += "\n\nAo receber pedido explícito para usar o HexStrike em uma tarefa ativa, consulte a tarefa e os ativos, identifique task_id, intent_id e asset_ids dentro do escopo e use dispatch_task_specialist com agent_key=steroids. O Automático é o único agente que aciona Steroids. Não despache outros especialistas por esta ferramenta, não escolha ativos fora da tarefa e apresente o resultado registrado, inclusive erros."
 	}
-	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
+	if agentKey == "reporter" {
+		body += "\n\nAntes de atualizar o relatório, use get_finding_review_context(finding_id). Incorpore validação independente, sequência reproduzível, contexto público da empresa, análise de gravidade comercial, vetor e nota CVSS e explicação de governança quando já disponíveis. Não confunda CVSS Base com impacto comercial nem eleve a gravidade sem efeito demonstrado. Se alguma análise estiver pendente, escreva com a evidência existente e registre a revisão pendente. Não invente contas, tráfego ou estado final."
+	}
+	if specialist, ok := db.FindTaskSpecialist(agentKey); ok {
+		body += "\n\nQuando receber dispatch_id de uma tarefa, siga este contrato de despacho: " + taskSpecialistPrompt(specialist)
+	}
+	directive := offensiveEvidenceDirective
+	switch agentKey {
+	case "reporter", "auto", "pesquisa_interna", "negocio_publico", "governanca", "revisor_gravidade", "cvss":
+		directive = advisoryEvidenceDirective
+	}
+	lang := langDirective(resolveOutputLang())
+	if isOrchestrationChatAgent(agentKey) {
+		return body + directive + delegatedModeRule + lang
+	}
+	return body + directive + chatWorkDirSpec(workDir) + noiseProfileBlock() + lang
 }
 
 // chatBaseTools returns the built-in base tool set for a chat agent before
 // AugmentTools runs. Orchestration agents (auto) get no SDK DefaultTools so they
 // dispatch via platform/task tools instead of executing commands themselves.
 func chatBaseTools(agentKey, workDir string) []actool.CoreTool {
-	if isOrchestrationChatAgent(agentKey) {
+	// Orchestration agents (auto) and task specialists (pesquisa_interna,
+	// steroids, and the planner's domain specialists) dispatch/consult through
+	// their bound MCP/skills, not the SDK file/Bash tools — so they start empty.
+	if isOrchestrationChatAgent(agentKey) || isTaskSpecialist(agentKey) {
 		return nil
 	}
 	return defaultTools(workDir) // file tools confined to sessionWorkDir (filetools.go)
@@ -178,9 +196,18 @@ func sessionDirInside(workDir, sessionWorkDir string) bool {
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+	// Agentes especializados só podem chamar o MCP indicado. A restrição é aplicada
+	// ao conjunto real de ferramentas, independentemente do texto do prompt.
+	specialistPrefix := ""
+	switch agentKey {
+	case "pesquisa_interna":
+		specialistPrefix = "mcp__rag-interno__consultar_rag"
+	case "steroids":
+		specialistPrefix = "mcp__hexstrike__"
+	}
 	// gate the global web-search opts by this agent's own flag (reporter is always read-only).
 	ws := c.webSearch
-	if !webSearch || agentKey == "reporter" {
+	if !webSearch || agentKey == "reporter" || specialistPrefix != "" {
 		ws.Enabled = false
 	}
 
@@ -214,11 +241,42 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 
 	// Execution chat agents start with DefaultTools + WebFetch; orchestration
 	// agents (auto) receive only the orchestration/domain tools wired by
-	// AugmentTools / ToolResolve.
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	// AugmentTools / ToolResolve. Specialists (pesquisa_interna, steroids) are
+	// narrowed to their single MCP by the filter below. AgentKey on the RunInfo
+	// authorizes specialist result writes.
+	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, AgentKey: agentKey})
 	noSandbox := SandboxContextMissing(ctx)
 	tools, def, cleanup := assembleChatTools(ctx, agentKey, c.workDir, c.proxyAddr, c.proxyCACert, noSandbox)
 	defer cleanup()
+	if specialistPrefix != "" {
+		allowed := func(name string) bool {
+			if isTaskSpecialist(agentKey) && (name == "get_task_specialist_context" || name == "record_task_specialist_result") {
+				return true
+			}
+			if agentKey == "pesquisa_interna" {
+				return name == specialistPrefix
+			}
+			return strings.HasPrefix(name, specialistPrefix)
+		}
+		filtered := tools[:0:0]
+		for _, tool := range tools {
+			if allowed(tool.Name()) {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+		filterNames := func(names []string) []string {
+			out := names[:0:0]
+			for _, name := range names {
+				if allowed(name) {
+					out = append(out, name)
+				}
+			}
+			return out
+		}
+		def.Deferred = filterNames(def.Deferred)
+		def.GlobalNames = filterNames(def.GlobalNames)
+	}
 
 	var bashEnv []string
 	if !isOrchestrationChatAgent(agentKey) {

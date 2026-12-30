@@ -65,6 +65,10 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// report finding / list findings / list companies.
 		// New databases are seeded from here; old databases are migrated by seedPentestDefaultBindings.
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.saveTaskCredential(), ts.listTaskCredentials()},
+		// Samuel's domain specialists default-bind read/insert asset tools.
+		"js_apis":           {ts.listAssets(), ts.insertAssets()},
+		"recon_versoes":     {ts.listAssets()},
+		"inteligencia_cves": {ts.listAssets()},
 	}
 }
 
@@ -88,7 +92,7 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // force-bound to empty.
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
-	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest"}
+	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest", "js_apis", "recon_versoes", "inteligencia_cves"}
 
 	type acc struct {
 		tool   actool.CoreTool
@@ -115,10 +119,12 @@ func BuiltinToolSeeds() []ToolSeed {
 		if defaultUnbound[k] {
 			agents = []string{} // enters the catalog, manually bindable, but given to no agent by default (stored as [] rather than null, consistent with other tools)
 		}
+		schema := a.tool.InputSchema()
+		TranslateToolSchema(schema)
 		out = append(out, ToolSeed{
 			Key:    k,
-			Desc:   a.tool.Description(),
-			Schema: a.tool.InputSchema(),
+			Desc:   TranslateToolText(a.tool.Description()),
+			Schema: schema,
 			Agents: agents,
 		})
 	}

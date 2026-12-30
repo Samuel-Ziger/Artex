@@ -109,6 +109,7 @@ import type {
   TamperHooksListResp,
   TamperHookVersion,
   Task,
+  TaskSpecialistDispatch,
   TaskArchive,
   TaskArchivePage,
   TaskAssetMutation,
@@ -139,6 +140,7 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  VersionIntelligence,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -448,6 +450,9 @@ export const api = {
     categoryId?: number;
     description: string;
     goal: string;
+    scopeTargets?: string[];
+    excludedTargets?: string[];
+    scopeRestrictions?: string;
     llmProfileIds?: number[];
     llmRotate?: boolean;
     sourceTaskIds?: string[];
@@ -458,8 +463,10 @@ export const api = {
     coverageEnabled?: boolean;
     taskMode?: "goal" | "coverage" | "ctf";
     coverageProfile?: CoverageProfile;
+    completionMode?: "automatic" | "manual";
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
+    testAccounts?: { slot: "A" | "B"; mode: "existing" | "create"; username: string; password?: string; role_name?: string; organization?: string }[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
   }) =>
@@ -468,6 +475,9 @@ export const api = {
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      scope_targets: input.scopeTargets ?? [],
+      excluded_targets: input.excludedTargets ?? [],
+      scope_restrictions: input.scopeRestrictions ?? "",
       llm_profile_ids: input.llmProfileIds ?? [],
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
@@ -478,8 +488,10 @@ export const api = {
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
+      completion_mode: input.completionMode ?? "automatic",
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
+      test_accounts: input.testAccounts ?? [],
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     }),
@@ -538,6 +550,8 @@ export const api = {
       deadline_at: number;
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
+  finishTask: (id: string) => post<{ id: string; status: string }>(`/tasks/${id}/finish`),
+  taskSpecialistDispatches: (id: string) => get<{ items: TaskSpecialistDispatch[] }>(`/tasks/${id}/specialists`).then((r) => arr(r.items)),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
@@ -687,6 +701,8 @@ export const api = {
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+  taskAssetVersionIntelligence: (id: string, assetId: number) =>
+    get<VersionIntelligence>(`/tasks/${id}/assets/${assetId}/version-intelligence`),
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "", signal?: AbortSignal) =>
@@ -1595,6 +1611,8 @@ export const api = {
     key: string,
     patch: {
       llm_profile_id?: number | null; // number = bound; null = unbound (follow task/global); omitted = untouched
+      fallback_profile_ids?: number[];
+      parallel_profile_id?: number | null;
       max_turns?: number;
       run_seconds?: number;
       web_search?: boolean;

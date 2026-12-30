@@ -59,11 +59,9 @@ func TestChatUnavailableReasonDistinguishesStates(t *testing.T) {
 	}
 }
 
-// TestResolveChatAgentHonoursConversationProfile is the regression guard for the
-// reported bug: a conversation that picked a valid profile must resolve a chat
-// agent even when NO global profile is active, so the send precheck stops
-// rejecting it with "LLM not configured".
-func TestResolveChatAgentHonoursConversationProfile(t *testing.T) {
+// An agent without a bound profile uses the global default, regardless of the
+// profile previously selected for a conversation.
+func TestResolveChatAgentUsesGlobalDefaultForUnboundAgent(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -87,11 +85,10 @@ func TestResolveChatAgentHonoursConversationProfile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(id) })
 
-	// A conversation that pinned this profile resolves a chat agent despite the
-	// nil global fallback; without the fix the send precheck rejected it outright.
+	// A conversation pin does not replace the agent's missing global default.
 	conv := &db.Conversation{AgentKey: "mainagent", LLMProfileID: &id}
-	if s.resolveChatAgent(conv) == nil {
-		t.Fatalf("resolveChatAgent(conversation with valid profile) = nil; global fallback wrongly gates the pick")
+	if s.resolveChatAgent(conv) != nil {
+		t.Fatalf("an unbound agent must not use the conversation profile")
 	}
 
 	// With neither a pick nor a global fallback there is genuinely nothing to run.

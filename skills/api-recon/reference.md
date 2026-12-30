@@ -1,28 +1,26 @@
-# api-recon — reference manual
+# api-recon — manual de referência
 
-Grep recipes, `config.json` templates, and troubleshooting. All greps run against the `js/` directory. For single-line bundles, run `js-beautify` or `sed 's/}/}\n/g'` first; a raw grep with a context window is usually enough.
+Receitas de grep, modelo de `config.json` e solução de problemas. Todos os grep são executados no diretório `js/`. Para bundles em linha única, use antes `js-beautify` ou `sed 's/}/}\n/g'`; geralmente basta um grep raw com janela de contexto.
+## Descrição dos scripts
 
-## Script notes
+Todos os arquivos em `scripts/` são **templates de referência** e devem ser ajustados conforme o site-alvo antes da execução. Pontos de alteração típicos:
 
-Every file in `scripts/` is a **reference template** and must be adapted to the target site before running. Typical changes:
-
-| Script | Common adjustments |
+| Script | Itens comumente ajustados |
 |---|---|
-| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, micro-frontend publicPath, retries/concurrency |
-| `runtime_harvest.js` | neutralize field names and success values, stub matching rules and body structure, routes source, WS recording, `waitUntil`/`routeTimeout`/`proxy` |
-| `preload.js` | `loginPathRe`, L1 stubs, `neutralize.fields`, `apiPattern`, whether to enable L3, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
-| `spider_mpa.py` | `--exclude` destructive links, cookie, depth/max, same-domain filtering |
-| `extract_route_map.py` | `routeMap` / `routeLink` regex, KEY naming pattern |
-| `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
-| `config.json` | single entry point for all the site-specific parameters above |
+| `harvest_static.py` | regex de endpoint, parsing de manifest webpack/Vite, publicPath de micro-frontend, retry/concorrência |
+| `runtime_harvest.js` | nome do campo neutralize e valor de sucesso, regras de correspondência de stub e estrutura de body, origem das routes, gravação de WS, `waitUntil`/`routeTimeout`/`proxy` |
+| `preload.js` | `loginPathRe`, stubs L1, `neutralize.fields`, `apiPattern`, se o L3 está habilitado, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
+| `spider_mpa.py` | `--exclude` para links destrutivos, cookie, depth/max, filtragem do mesmo domínio |
+| `extract_route_map.py` | regex de `routeMap` / `routeLink`, padrão de nomenclatura de KEY |
+| `build_perm_tree.py` | parsing de `userRouteAuth`, heurística de hierarquia `ROOTS`/`PREFIX_PARENT`, nome do campo externo do stub |
+| `config.json` | ponto de entrada unificado para todos os parâmetros específicos do site acima |
 
-Put adjusted files in the task working directory (e.g. `recon/`) and note the concrete changes relative to the reference scripts in the report.
+Recomenda-se colocar os arquivos ajustados no diretório de trabalho da tarefa (ex.: `recon/`), e indicar no relatório as alterações específicas em relação aos scripts de referência.
 
 ---
+## A. Três portões de engenharia reversa
 
-## A. Reverse-engineering the three gates
-
-### A1. Render gate — "how does the app decide you are logged in?"
+### A1. Portão de renderização — "Como determinar se já está logado?"
 
 ```bash
 grep -rhoaE '.{0,40}(isLogin|isAuthenticated|loggedIn|hasLogin|requireAuth)\b.{0,80}' js | head
@@ -32,36 +30,36 @@ grep -rhoaE '(Cookies?|cookie)\.(get|load)\("[^"]+"\)' js | sort -u
 grep -rhoaE '\batob\(|JSON\.parse\(|jwt|decode' js | head
 ```
 
-Find the chain `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))`, then pin down the **storage key**, **container** (Cookie vs localStorage), and **encoding**:
+Encontre a cadeia `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))`, determine a **chave de armazenamento**, o **contêiner** (Cookie vs localStorage) e a **codificação**:
 
-| Encoding | How to forge it in config |
+| Codificação | Forma de forjar no config |
 |---|---|
-| Plaintext string / `"1"` / token | `"value": "anything-truthy"` |
+| string em texto puro / `"1"` / token | `"value": "anything-truthy"` |
 | `JSON.parse(x)` | `"value": "json:{\"id\":1,\"username\":\"admin\"}"` |
 | `JSON.parse(atob(x))` | `"value": "b64json:{\"id\":1,\"username\":\"admin\"}"` |
-| JWT | An unsigned/`alg:none` JWT, or one signed with the key found in the bundle |
-| Encrypted (SM2/AES/RSA) | Find the hardcoded key; forgeable when the render gate only needs a decodable blob; otherwise fall back to static |
+| JWT | JWT sem assinatura/`alg:none`, ou assinado com chave dentro do bundle |
+| Criptografado (SM2/AES/RSA) | Procure chave hardcoded; o portão de renderização só pode ser forjado quando o blob for decodificável; caso contrário, usar fallback estático |
 
-→ write into `cookies` / `localStorage`.
+→ gravar em `cookies` / `localStorage`.
 
-### A2. Interceptor gate — "what triggers a redirect to /login?"
+### A2. Portão do interceptador — "O que dispara o redirecionamento para /login?"
 
 ```bash
 grep -rhoaE '.{0,60}(interceptors\.response|axios|request\.use).{0,120}' js | head
 grep -rhoaE '.{0,40}(response_code|errcode|errno|\bcode\b|\bret\b|\bstatus\b)\s*[=!]==?\s*[\-0-9]{1,4}.{0,60}' js | head -20
-grep -rhoaE '.{0,40}(not logged in|please log in again|login has expired|unauthorized|login expired|authorized|token.{0,10}invalid).{0,40}' js | head
+grep -rhoaE '.{0,40}(未登录|请重新登录|登录已过期|unauthorized|登录失效|授权|token.{0,10}invalid).{0,40}' js | head
 grep -rhoaE '.{0,30}(location\.href|router\.(push|replace)|navigate)\([^)]*login[^)]*\)' js | head
 ```
 
-Pin down the **field name**, the **success value** (usually `0` or `200`), and the **failure value that triggers the redirect**. Verify with a junk session:
+Determine: **nome do campo**, **valor de sucesso** (geralmente `0` ou `200`), **valor de falha que dispara o redirecionamento**. Validar com uma sessão "junk" (lixo):
 
 ```bash
 curl -sk -X POST -H 'Cookie: <fakekey>=junk' https://target/api/<protected> -d '{}' -H 'Content-Type: application/json'
 ```
 
-→ write into `neutralize.fields` + `neutralize.success`.
+→ gravar em `neutralize.fields` + `neutralize.success`.
 
-### A3. Content gate — "where do menus/permissions come from?"
+### A3. Portão de conteúdo — "De onde vêm o menu/permissões?"
 
 ```bash
 grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl|resource|nav)[^"]*"' js | sort -u
@@ -70,24 +68,23 @@ grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|hasPermission|checkA
 grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head
 ```
 
-**Two layers of data** (typical enterprise backends):
+**Dois níveis de dados** (comum em back-offices corporativos):
 
-| API | Typical payload | Consumer |
+| API | Payload típico | Consumidor |
 |---|---|---|
-| `.../role_permissions` | `{ permissions: string[], role_type }` | Route guards, button-level ACL |
-| `.../permissions/all` | `tree[{ code, position, children }]` | Sidebar menu rendering |
-| `userRouteAuth` in the bundle | `{ CODE: { url, name? } }` | code → frontend path |
-| `routeMap` in the bundle | `{ KEY: { name, link } }` | Alias resolution (webpack `o.DASHBOARD`) |
+| `.../role_permissions` | `{ permissions: string[], role_type }` | Guarda de rotas, ACL em nível de botão |
+| `.../permissions/all` | `tree[{ code, position, children }]` | Renderização do menu lateral |
+| `userRouteAuth` no bundle | `{ CODE: { url, name? } }` | mapeamento code → path no front-end |
+| `routeMap` no bundle | `{ KEY: { name, link } }` | resolução de alias (webpack `o.DASHBOARD`) |
 
-Read the consumer code to confirm how `getResultTree(tree, permissions)` filters and which field `v-if` / `hasAuth(code)` checks.
+Leia o código do consumidor para confirmar: como `getResultTree(tree, permissions)` filtra, e qual campo `v-if` / `hasAuth(code)` verifica.
 
-**Manual forge** (small sites): build a permissive payload → `stubs`.
+**Forjar manualmente** (sites pequenos): construir um payload permissivo → `stubs`.
 
-**Full permission-tree restoration** (large sites where the sidebar/submodules stay blank): see **section I**.
+**Restauração completa da árvore de permissões** (sites grandes, barra lateral/submódulos ainda em branco): ver **seção I**.
 
 ---
-
-## B. config.json template
+## B. Modelo de config.json
 
 ```json
 {
@@ -150,18 +147,18 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
 }
 ```
 
-Field notes:
+Descrição dos campos:
 - `runtimeMode`: `depth` (Puppeteer), `coverage` (browser MCP), `both`
-- `cookies[].value` prefixes: `b64json:` → base64(JSON); `json:` → raw JSON; no prefix → literal
-- `forward: true` forwards real requests and rewrites the code fields; `false` means fully offline stubs
-- `mockTier`: which tiers the preload enables in coverage mode, e.g. `L1+L2`, `L1+L2+L3`
-- `routes` comes from `routes.txt`; after forging menus the harness appends `<a href>` automatically
-- `captureResponses` / `recordWs` only take effect in depth mode
-- `waitUntil`: use `domcontentloaded` for large SPAs to avoid hanging on `networkidle2`
-- `routeTimeout`: per-route `page.goto` timeout (milliseconds)
-- `proxy`: Puppeteer `--proxy-server`; you can also set `HTTP_PROXY` / `HTTPS_PROXY`
+- Prefixo de `cookies[].value`: `b64json:` → base64(JSON); `json:` → JSON bruto; sem prefixo → literal
+- `forward: true` encaminha requisições reais e reescreve campos de código; `false` stub totalmente offline
+- `mockTier`: nível de preload habilitado no modo coverage, ex.: `L1+L2`, `L1+L2+L3`
+- `routes` vem de `routes.txt`; após o menu forge, o harness acrescenta automaticamente `<a href>`
+- `captureResponses` / `recordWs` válidos apenas no modo depth
+- `waitUntil`: para SPAs grandes use `domcontentloaded`, para evitar que `networkidle2` trave
+- `routeTimeout`: timeout (em milissegundos) do `page.goto` de uma única rota
+- `proxy`: `--proxy-server` do Puppeteer; também é possível definir `HTTP_PROXY` / `HTTPS_PROXY`
 
-### B1. Dual stub template (role_permissions + permissions/all)
+### B1. Modelo de stub duplo (role_permissions + permissions/all)
 
 ```json
 "stubs": [
@@ -193,13 +190,12 @@ Field notes:
 ]
 ```
 
-The outer field names (`response_code` / `code` / `data`) must match the A2 interceptor gate; `permissions` must cover every leaf code in the tree.
+Os nomes dos campos externos (`response_code` / `code` / `data`) devem ser consistentes com o portão do interceptor em A2; `permissions` deve cobrir todos os codes de folha (leaf) na árvore.
 
 ---
+## C. Modo coverage: configuração do preload
 
-## C. coverage mode: preload configuration
-
-Edit the `CONFIG` object at the top of `scripts/preload.js`, or replace it before CDP injection:
+Edite o objeto `CONFIG` no topo de `scripts/preload.js`, ou substitua-o antes da injeção via CDP:
 
 ```javascript
 const CONFIG = {
@@ -211,14 +207,14 @@ const CONFIG = {
   neutralizeVueRouter: true,
   observe: { storageReads: false, cookieReads: false, xhrHeaders: true },
   neutralize: { fields: ['response_code', 'code'], success: 0 },
-  stubs: [ /* same as the config.json stubs */ ],
+  stubs: [ /* Igual aos stubs de config.json */ ],
   apiPattern: /\/(api|apis|v\d+|dev|internal|graphql)\//i,
 };
 ```
 
-Verify: `window.__API_RECON_PRELOAD__ === true` and the pathname is stable.
+Verificação: `window.__API_RECON_PRELOAD__ === true` e pathname estável.
 
-Export the recorded results:
+Exporte o resultado da gravação:
 
 ```javascript
 JSON.stringify({
@@ -230,90 +226,82 @@ JSON.stringify({
 ```
 
 ---
+## D. Capacidade de Hook preload / runtime
 
-## D. preload / runtime hook capabilities
+Capacidade de Hook de navegador embutida e cobertura do preload (coverage) e runtime_harvest (depth):
 
-Browser hook capabilities built into preload (coverage) and runtime_harvest (depth), and their coverage:
-
-| Hook capability | Value for API discovery | Coverage |
+| Capacidade de Hook | Valor para a descoberta de API | Cobertura |
 |---|---|---|
-| Hook fetch / XHR.open | Record request URL/method | ✅ `recordDetail` + `__API_RECON_LOG__` |
-| Hook XHR.setRequestHeader | Discover headers such as Authorization | ✅ `observe.xhrHeaders` |
-| Hook localStorage/cookie reads | Confirm session key names | ⚠️ optional `observe.storageReads/cookieReads` |
-| Vue route capture | Fill in frontendRoutes | ✅ `__API_RECON_ROUTES__` (already-loaded routes) |
-| Vue route-guard neutralization / login-redirect blocking | Pry modules open to trigger APIs | ✅ `neutralizeVueRouter` + native redirect neutralization |
-| React route capture | Fill in routes | ⚠️ static + clicks; no dedicated hook |
-| Navigation blocking (login path) | Stay on page for analysis | ⚠️ blocks only the login path so business navigation is unaffected |
-| Hook crypto libraries (CryptoJS/SM etc.) | Encrypted parameters → plaintext API body | ❌ requires manually hooking the crypto function's inputs; write conclusions to config |
-| Anti-debugging bypass | Otherwise runtime records no APIs | ❌ must be handled manually; static still works |
+| Hook fetch / XHR.open | Registra URL/método da requisição | ✅ `recordDetail` + `__API_RECON_LOG__` |
+| Hook XHR.setRequestHeader | Descobre cabeçalhos como Authorization | ✅ `observe.xhrHeaders` |
+| Hook de leitura de localStorage/cookie | Confirma nomes de chaves de sessão | ⚠️ Opcional `observe.storageReads/cookieReads` |
+| Obtenção de rotas do Vue | Completa frontendRoutes | ✅ `__API_RECON_ROUTES__`（rotas já carregadas） |
+| Neutralização do guard de rotas do Vue / bloqueio de redirecionamento de login | Expande módulos para disparar APIs | ✅ `neutralizeVueRouter` + neutralização de redirecionamento nativo |
+| Obtenção de rotas do React | Completa rotas | ⚠️ Estático + cliques; sem Hook dedicado |
+| Bloqueio de redirecionamento de página (path de login) | Permanece na página para análise | ⚠️ Bloqueia apenas o path de login, evitando interferir na navegação de negócio |
+| Hook de bibliotecas de criptografia (CryptoJS/SM etc.) | Parâmetros criptografados → corpo de API em texto claro | ❌ É necessário fazer Hook manualmente nos parâmetros de entrada da função de criptografia; conclusão registrada na config |
+| Bypass de anti-depuração | Caso contrário, o runtime não consegue registrar a API | ❌ É necessário tratamento manual; o estático ainda é utilizável |
 
 ---
+## E. Regex de extração de Endpoint (quando o estático for muito escasso)
 
-## E. Endpoint extraction regexes (when static yields too little)
-
-Loosen `extract_endpoints` in `harvest_static.py`, or do it by hand:
+Relaxe a função `extract_endpoints` em `harvest_static.py`, ou faça manualmente:
 
 ```bash
 grep -rhoaE '"/[a-z][A-Za-z0-9_/\-]{3,}"' js | sort -u
 grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 ```
+## F. Solução de problemas
 
----
-
-## F. Troubleshooting
-
-| Symptom | Cause → fix |
+| Sintoma | Causa → Tratamento |
 |---|---|
-| Few static APIs | Endpoint dialect mismatch → loosen the regex (section D) |
-| Chunk count ≪ manifest | CSS-only or undeployed chunks; 404s already retried |
-| runtime still shows the login page | Render gate is wrong → recheck A1: key name, container, encoding, domain |
-| Inside the shell but modules blank | Content gate → forge menus (A3); the `routes` paths may be wrong |
-| Only bootstrap/locale per route | Incomplete permission codes → section I permission-tree restoration; check the `role_permissions` + `permissions/all` dual stub |
-| Sidebar has items but subpages blank | The tree misses intermediate nodes, or codes disagree with `userRouteAuth` |
-| Every API redirects to login | Interceptor gate → confirm `neutralize`; nested fields need extended walk logic |
-| Zero WS frames | Subscribes only after user interaction; lengthen `perRouteMs` |
-| Empty response bodies | Real responses exist only with `forward: true` |
-| Chromium missing | Install chromium or set `config.chromium` / `CHROMIUM` |
-| Many mocks but still bounces to login | Hooks too late or missing the `location.href` setter → document-start + preload |
-| Lists all empty | L3 empty arrays are normal; keep clicking tabs/settings/details |
-| Mistaking Redux actions for routes | Filter internal paths containing get/set/change/clear/toggle/upload |
-| Vue still redirects to login | preload is not document-start → change the injection timing; or clear guards manually when `neutralizeVueRouter: false` |
-| URLs in responses but not in the log | Enable `extractUrlsFromResponse`; or extract manually from `__API_RECON_DETAIL__` |
-| Unknown Authorization header name | Enable `observe.xhrHeaders` or inspect request headers in DevTools |
-| runtime extremely slow / times out | Switch to `waitUntil: domcontentloaded`; lower `routeTimeout`; do not use `networkidle2` |
-| Proxy connection failed | Check `proxy` / env vars; Puppeteer and curl must use the same proxy port |
+| Poucas APIs estáticas | Dialeto do endpoint não corresponde → relaxar regex (seção D) |
+| Número de chunks ≪ manifest | Chunk somente CSS ou não implantado; 404 já teve retry |
+| Runtime ainda exibe página de login | Erro no gate de renderização → revisar A1: nome da chave, container, codificação, domain |
+| Entra no shell mas módulo em branco | Gate de conteúdo → menu forge (A3); o path de `routes` pode estar errado |
+| Cada rota só tem bootstrap/locale | Código de permissão incompleto → restaurar árvore de permissões na seção I; verificar duplo stub de `role_permissions` + `permissions/all` |
+| Barra lateral tem itens mas subpágina em branco | Árvore sem nó intermediário ou code inconsistente com `userRouteAuth` |
+| Toda API redireciona para login | Gate do interceptor → confirmar `neutralize`; campos aninhados precisam estender a lógica de walk |
+| Frames WS em 0 | É necessário interação do usuário antes de subscribe; aumentar `perRouteMs` |
+| Corpo da resposta vazio | Só há resposta real quando `forward: true` |
+| Chromium ausente | Instalar chromium ou definir `config.chromium` / `CHROMIUM` |
+| Muitos Mocks mas ainda redireciona para login | Hook tarde demais ou faltando setter de `location.href` → document-start + preload |
+| Listas totalmente vazias | Array vazio em L3 é normal; continuar clicando em Tab/configurações/detalhes |
+| Confundir ação Redux com rota | Filtrar paths internos contendo get/set/change/clear/toggle/upload |
+| Vue ainda redireciona para login | Preload não é document-start → mudar o momento da injeção; ou quando `neutralizeVueRouter: false`, limpar os guards manualmente |
+| Há URL na resposta mas não entrou no log | Ativar `extractUrlsFromResponse`; ou extrair manualmente de `__API_RECON_DETAIL__` |
+| Não sabe o nome do header Authorization | Ativar `observe.xhrHeaders` ou verificar os headers da requisição no DevTools |
+| Runtime extremamente lento / timeout | Mudar para `waitUntil: domcontentloaded`; reduzir `routeTimeout`; não usar `networkidle2` |
+| Falha na conexão do proxy | Verificar `proxy` / variáveis de ambiente; a porta do proxy do Puppeteer deve coincidir com a do curl |
 
 ---
+## G. Objetivo hardened
 
-## G. Hardened targets
+Quando o servidor valida a sessão progressivamente (cookie assinado não forjável, menu renderizado no servidor e não stubável), o runtime trava no shell. Comportamento esperado:
 
-When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
-
-- **Static is enough for endpoint enumeration** — module paths are in the code
-- If authorization allows, run the same harness with a **real session**: `forward: true`, no neutralize needed, capturing real methods/params/responses
-
----
-
-## H. Single-task checklist
-
-1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
-3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
-4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
-5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
-6. `runtimeMode=depth`: `npm ci --ignore-scripts` (installs the versions in `package-lock.json`) → run the adjusted harvest script
-7. `runtimeMode=coverage/both`: inject the adjusted preload at document-start → browser MCP dynamic enumeration + **parameter trigger matrix**
-8. Modules do not render → **section I permission-tree restoration** → patch stubs → rerun
-9. Multi-sample parameter diff + error-driven inference → `params_merged.json`
-10. Merge → `site_map.json` + `api_merged.txt`, honestly noting coverage, gaps, and script changes
+- **Análise estática é suficiente para a enumeração de endpoints** — o path do módulo está no código
+- Se a autorização permitir, execute o mesmo harness com uma **sessão real**: `forward: true`, sem necessidade de neutralize, capturando methods/params/responses reais
 
 ---
+## H. Checklist de tarefa única
 
-## I. Permission-tree restoration (Phase 4 deep dive)
+1. Confirmar o escopo de autorização
+2. **Ler** `scripts/harvest_static.py` → ajustar conforme o alvo → executar → revisar `api_static.txt`, `routes.txt`
+3. **Phase 1b**: expansão de janela por âncora de path + camada de vinculação → `param_candidates.json` (seção J)
+4. Fazer engenharia reversa de A1/A2/A3 → escrever `config.json` específico do site
+5. **Ler e ajustar** `runtime_harvest.js` / `preload.js` antes de executar
+6. `runtimeMode=depth`: `npm install` → executar o script de harvest ajustado
+7. `runtimeMode=coverage/both`: injeção document-start do preload ajustado → enumeração dinâmica via browser MCP + **matriz de disparo de parâmetros**
+8. Módulo não renderiza → **restauração da árvore de permissões da seção I** → aplicar patch nos stubs → executar novamente
+9. Diff de múltiplas amostras de parâmetros + inferência reversa a partir de erros → `params_merged.json`
+10. Mesclar → `site_map.json` + `api_merged.txt`, anotando honestamente a cobertura, as lacunas e os pontos de alteração dos scripts
 
-Use when forging a simple `menus: [{ path, show: true }]` does not work and submodules still do not mount.
+---
+## I. Restauração da árvore de permissões (aprofundamento da Phase 4)
 
-### I1. Locate the auth module
+Usado quando o `menus: [{ path, show: true }]` simples do forge não funciona e os submódulos ainda não montam.
+
+### I1. Localizar o módulo auth
 
 ```bash
 grep -l 'userRouteAuth' js/*.js
@@ -321,88 +309,87 @@ grep -l 'routeMap\|routeLink' js/*.js
 grep -rhoaE 'getResultTree|role_permissions|permissions/all' js | head
 ```
 
-Record: **permission API paths**, **response field names**, **consuming chunk file names**.
+Registrar: **path da API de permissões**, **nome do campo de resposta**, **nome do arquivo chunk consumido**.
 
-### I2. Extract the routeMap
+### I2. Extrair o routeMap
 
 ```bash
 python3 scripts/extract_route_map.py recon/js recon/
-# produces recon/route_map.json
+# Produz recon/route_map.json
 ```
 
-If `[!] no routeMap pattern found`: loosen the regex in `extract_route_map.py`, or grep by hand:
+Se `[!] no routeMap pattern found`: relaxe a regex em `extract_route_map.py`, ou faça grep manual:
 
 ```bash
 grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
 ```
 
-### I3. Build the permission tree + stubs
+### I3. Construir árvore de permissões + stub
 
 ```bash
 python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
 ```
 
-Script logic:
-1. Parse `userRouteAuth={MONITOR:{url:...},...}` (including webpack aliases like `He=o.DASHBOARD`)
-2. Use `route_map.json` to resolve aliases → real paths
-3. Infer parents from code prefixes (`MONITOR_ALERT` → `MONITOR`)
-4. Output `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
-5. With `--config`, automatically write `config.json` `stubs` and extend `routes`
+Lógica do script:
+1. Analisar `userRouteAuth={MONITOR:{url:...},...}` (incluindo o alias webpack `He=o.DASHBOARD`)
+2. Usar `route_map.json` para resolver alias → path real
+3. Inferir o parent pelo prefixo do code (`MONITOR_ALERT` → `MONITOR`)
+4. Gerar `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
+5. Com `--config`, escrever automaticamente em `stubs` e estender `routes` no `config.json`
 
-**Adjust for the target** (at the top of the script):
-- `DEFAULT_ROOTS`: list of top-level module codes
-- `DEFAULT_PREFIX_PARENT`: `PREFIX_` → parent mapping
-- `DEFAULT_EXTRA_PARENT`: orphan nodes without a prefix relationship
+**Ajustar conforme o alvo** (no topo do script):
+- `DEFAULT_ROOTS`: lista de codes dos módulos de nível superior
+- `DEFAULT_PREFIX_PARENT`: mapeamento `PREFIX_` → parent
+- `DEFAULT_EXTRA_PARENT`: nós órfãos sem relação de prefixo
 
-### I4. Validate stub consistency
+### I4. Validar consistência do stub
 
 ```bash
-# the number of permissions should be ≈ the number of userRouteAuth entries
+# A quantidade de permissões deve ser próxima da quantidade em userRouteAuth
 wc -l recon/perm_codes_all.txt
-# routes should cover every link in route_map
+# As rotas devem cobrir todos os links de route_map
 python3 -c "import json; m=json.load(open('recon/route_map.json')); r=set(json.load(open('recon/config.json'))['routes']); print('missing', [v['link'] for v in m.values() if v['link'] not in r])"
 ```
 
-### I5. Rerun runtime and compare
+### I5. Rerodar o runtime e comparar
 
 ```bash
 node recon/runtime_harvest.js recon/config.json
-# compare runtime_api.json entry counts before/after forging; check whether module APIs such as /attack and /asset appear
+# Compare as entradas de runtime_api.json antes e depois do mock; confira APIs de módulo como /attack e /asset
 ```
 
-| Before forging | After forging (success) |
+| Antes do forge | Depois do forge (sucesso) |
 |---|---|
-| The same 3–5 bootstrap calls per route | Different routes trigger different module APIs |
-| Only `/api/locale/language` | `/api/web/...` module endpoints appear |
-| Single-digit routes in `routes.txt` | `routes` 80–110+ from route_map |
+| Mesmas 3–5 chamadas de bootstrap em cada rota | Rotas diferentes disparam APIs de módulo diferentes |
+| Apenas `/api/locale/language` | Aparecem endpoints de módulo `/api/web/...` |
+| `routes.txt` com poucas rotas | 80–110+ `routes` vindas do route_map |
 
-### I6. If it still fails
+### I6. Se ainda falhar
 
-- **coverage mode**: click the sidebar + tabs; permission gating may only be requested after interaction
-- **stub fields**: compare the real API (curl + real session) with the stub's nesting
-- **extra guards**: grep button-level checks such as `hasPermission|checkRole|func.` and extend `role_permissions.permissions`
-- **static fallback**: module API paths are still in `api_static.txt`, runtime only adds METHOD/body; parameters stay in `param_candidates.json` + recorded samples
+- **Modo coverage**: clicar na barra lateral + Tab; o gating de permissões pode só ser requisitado após a interação
+- **Campos do stub**: comparar a API real (curl + sessão real) com a estrutura aninhada do stub
+- **Guardas extras**: fazer grep de `hasPermission|checkRole|func.` e outras verificações em nível de botão, estendendo `role_permissions.permissions`
+- **Fallback estático**: o path da API de módulo ainda está em `api_static.txt`; o runtime só complementa METHOD/body; parâmetros permanecem em `param_candidates.json` + amostras já registradas
 
 ---
+## J. Engenharia reversa de parâmetros (Phase 1b / 5b / 5c)
 
-## J. Parameter reverse engineering (Phase 1b / 5b / 5c)
+**Metodologia, não script genérico.** Para encontrar path use regex; para encontrar parâmetros use expansão de janela por âncora + cadeia de binding da UI + diff de múltiplas amostras + dedução reversa a partir de erros.
 
-**A methodology, not a universal script.** Regexes for paths; anchor window expansion + UI binding chains + multi-sample diff + error-driven inference for parameters.
-
-### J1. Anchor window expansion — find the payload-assembly object from a path
+### J1. Expansão de janela por âncora — do path ao objeto de empacotamento
 
 ```bash
-# anchor on a path known from Phase 1
+# Use o caminho conhecido na Fase 1 como âncora
 grep -n '"/api/user/list"' js/*.js
 grep -rhoaE '.{0,120}("/api[^"]+").{0,200}' js | head
 grep -rhoaE '(params|data|body|payload)\s*:\s*\{' js | head
 grep -rhoaE '(get|post|put|delete|patch)\([^,]+,\s*\{' js | head
 ```
 
-### J2. Wrapper layers and transport shapes
+### J2. Camada de wrapper e forma de transporte
 
 ```bash
-# axios / unified request
+# axios / requisição centralizada
 grep -rhoaE '(axios|request)\.(get|post|put|delete|patch)\(' js | head
 grep -rhoaE 'interceptors\.(request|response)' js | head
 
@@ -413,12 +400,12 @@ grep -rhoaE '\$[a-zA-Z_]+\s*:\s*(Int|String|Boolean|\[)' js | head
 # FormData / multipart
 grep -rhoaE 'FormData|\.append\(' js | head
 
-# path parameters
+# Parâmetros de caminho
 grep -rhoaE 'path:\s*"/[^"]*:[^"]+"' js | head
 grep -rhoaE 'useParams|route\.params|\$route\.params' js | head
 ```
 
-### J3. Validation gate — required / format / enum
+### J3. Portão de validação — obrigatório / formato / enum
 
 ```bash
 grep -rhoaE '(required|message|pattern|enum|validator)\s*:' js | head
@@ -427,74 +414,74 @@ grep -rhoaE 'rules\s*:\s*\[|name:\s*["\'][a-zA-Z_]+["\']' js | head
 grep -rhoaE 'label.*value|options\s*:\s*\[' js | head
 ```
 
-### J4. Binding layer — form → API
+### J4. Camada de binding — formulário → API
 
 ```bash
 grep -rhoaE 'onFinish|handleSubmit|getFieldsValue|validateFields' js | head
 grep -rhoaE '(pick|omit|transform|dayjs|moment)\(' js | head
 ```
 
-Filling the gaps at runtime: DevTools → Network → request → **Initiator** (call stack), walk up from `fetch`/`send` to the payload-assembly function.
+Complemento em runtime: DevTools → Network → requisição → **initiator** (call stack), rastreie de `fetch`/`send` para cima até a função de empacotamento.
 
-### J5. Encrypted parameters
+### J5. Parâmetros criptografados
 
 ```bash
 grep -rhoaE 'encrypt|decrypt|sign|CryptoJS|sm2|sm3|sm4|RSA|AES' js | head
 ```
 
-**Do not guess fields from ciphertext** — hook the crypto function's **inputs** and record the plaintext payload before encryption; write conclusions to `config.json` / `param_candidates.json`.
+**Não chute campos sobre o texto cifrado** — faça Hook na **entrada** da função de criptografia, registre o payload em texto plano antes da criptografia; grave a conclusão em `config.json` / `param_candidates.json`.
 
-### J6. Parameter trigger matrix (mandatory in Phase 3)
+### J6. Matriz de disparo de parâmetros (obrigatório na Phase 3)
 
-Record once per operation per module and diff the request body/query:
+Para cada módulo, registre uma vez por operação, faça diff do body/query da requisição:
 
-| Operation | Watch for |
+| Operação | Atenção |
 |---|---|
-| List first screen | Pagination defaults |
-| Search | keyword, filters |
-| Advanced filter | optional fields |
-| Create/edit | the full entity |
-| Bulk/export | `ids[]`, `exportType` |
-| Sort/paginate | `sortField`, `order` |
+| Primeira tela da lista | Valores padrão de paginação |
+| Busca | keyword, filters |
+| Filtro avançado | Campos opcionais |
+| Criar/editar | Entity completa |
+| Lote/exportação | `ids[]`, `exportType` |
+| Ordenação/paginação | `sortField`, `order` |
 
-Produces `param_samples.json`: `[{ "path", "method", "action": "search", "body", "query", "headers" }]`
+Produto: `param_samples.json`: `[{ "path", "method", "action": "search", "body", "query", "headers" }]`
 
-### J7. Confidence rules
+### J7. Regras de confiança
 
-| Confidence | Condition |
+| Confiança | Condição |
 |---|---|
-| **High** | static callsite + ≥2 consistent runtime samples |
-| **Medium** | static only, or just 1 runtime sample |
-| **Low** | inferred from responses/errors, without a second verification |
-| **Awaiting trigger** | field known statically, but the UI/permission path was never exercised |
+| **Alta** | Callsite estático + ≥2 amostras de runtime consistentes |
+| **Média** | Apenas estático, ou apenas 1 vez em runtime |
+| **Baixa** | Dedução reversa a partir de resposta/erro, sem segunda verificação |
+| **A disparar** | Campo conhecido estaticamente, UI/permissão ainda não alcançou |
 
-### J8. Quick recipes per scenario
+### J8. Configuração rápida por cenário
 
-| Scenario | Sequence |
+| Cenário | Sequência |
 |---|---|
-| REST list page | J1 payload object → J6 four diffs → J3 rules |
-| Create/edit form | J3 Form name → J4 submit chain → submit at runtime + deliberately leave fields empty to see the 400 |
-| GraphQL | J2 variables declarations → record variables for each operation at runtime |
-| Encrypted body | J5 hook the inputs → the pre-encryption fields are the real params |
+| Página de lista REST | J1 objeto de empacotamento → J6 quatro diffs → J3 rules |
+| Formulário de criar/editar | J3 Form name → J4 cadeia de submit → submissão em runtime + deixar em branco de propósito para ver o 400 |
+| GraphQL | J2 declaração de variables → runtime registra variables de cada operation |
+| Body criptografado | J5 Hook na entrada → campos antes da criptografia são os params reais |
 
-### J9. Mapping to api-recon phases
+### J9. Mapeamento com as fases do api-recon
 
-| api-recon | parameter recon |
+| api-recon | recon de parâmetros |
 |---|---|
-| Phase 1 static | J1 anchor window expansion |
-| Phase 2 A2 interceptor | globally injected fields (tenantId, sign) |
-| Phase 3 runtime | J6 trigger matrix + `param_samples.json` |
-| Phase 4 permission tree | different modules have different forms → full fields trigger only with sufficient permissions |
-| Phase 5 merge | `params_merged.json` + confidence; never settle required/optional from a single sample |
+| Phase 1 estático | J1 expansão de janela por âncora |
+| Phase 2 A2 interceptor | Campos injetados globalmente (tenantId, sign) |
+| Phase 3 runtime | J6 matriz de disparo + `param_samples.json` |
+| Phase 4 árvore de permissões | Formulários diferentes por módulo → só com permissão suficiente todos os campos são disparados |
+| Phase 5 mesclagem | `params_merged.json` + confiança; não defina obrigatoriedade com base em uma única amostra |
 
-### J10. Troubleshooting
+### J10. Resolução de problemas
 
-| Symptom | Fix |
+| Sintoma | Tratamento |
 |---|---|
-| Field names found statically never appear at runtime | Mark "awaiting trigger"; complete the permission tree / click advanced filters / try each option of linked selects |
-| Same path with different body shapes | Normal — record one entry per `action`, do not force-merge schemas |
-| Stub responses are fake but you want the params | **Look at the outbound request** body/headers; do not infer from stub responses |
-| 400 reports a nested field | Mind the outer wrappers `data`/`bizData`/`variables` |
-| GraphQL shows only the operation name | Expand the `variables` JSON; find `$var: Type` statically |
+| Nome de campo existe estaticamente mas nunca aparece em runtime | Marcar como "a disparar"; completar árvore de permissões / clicar em filtro avançado / cada option de select vinculado |
+| Mesmo path com formatos de body diferentes | Normal — registrar separadamente por `action`, não forçar a mesclagem do schema |
+| Resposta stub é falsa mas quer ver params | **Veja a requisição outbound** body/headers, não deduza a partir da resposta do stub |
+| 400 reporta campo aninhado | Atenção ao wrapper externo `data`/`bizData`/`variables` |
+| GraphQL só mostra o nome da operation | Expanda o JSON de `variables`; busque estaticamente por `$var: Type` |
 
 ---

@@ -225,12 +225,13 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 // PoolProfiles returns the failover chain in run order, api keys included: the
 // active profile first, then every other usable profile that isn't excluded, by
 // priority DESC (id ASC to stay stable). Profiles without an api key can't serve
-// a request — except Ollama ('ollama'), which is a keyless local server — so
-// they never enter the chain. The ordering IS the policy — callers walk the
-// slice front to back.
+// a request — except the keyless formats (Ollama's 'ollama' local server and the
+// CLI-auth formats 'chatgpt-plan'/'codex-cli'/'claude-cli') — so profiles lacking
+// both a key and a keyless format never enter the chain. The ordering IS the
+// policy — callers walk the slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format='ollama') AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format IN ('ollama','chatgpt-plan','codex-cli','claude-cli')) AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -249,6 +250,22 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 
 // SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
+	// CLI-based keyless formats (Artex/Samuel: chatgpt-plan, codex-cli, claude-cli)
+	// authenticate through an external CLI, not an API key. Normalize them to the
+	// keyless / forced-streaming / no-token-cap shape here so Neuro's unified
+	// INSERT/UPDATE path below persists the right values — this folds in Samuel's
+	// former dedicated d.Exec branch. Note: on UPDATE the api key is cleared only
+	// through the empty-key path, so switching an existing keyed profile to a CLI
+	// format leaves the stored (now-unused) key in place.
+	if p.Format == "chatgpt-plan" || p.Format == "codex-cli" || p.Format == "claude-cli" {
+		p.APIKey = ""
+		p.APIKeyHint = ""
+		p.BaseURL = ""
+		p.Streaming = true
+		p.MaxTokens = 0
+		p.MaxTokensField = ""
+		p.SessionHeaderKey = ""
+	}
 	{
 		opts, err := p.Options.Normalize(p.SessionHeaderKey)
 		if err != nil {
@@ -738,8 +755,7 @@ func (d *DB) SetAgentMaxTurns(key string, maxTurns int) error {
 }
 
 // SetAgentLLMProfile binds an agent to a specific LLM profile (id != nil), or clears
-// the binding (id == nil) so the agent follows the task/conversation pin, else the
-// global active profile. Precedence at runtime: agent binding → task/conv pin → active.
+// the binding (id == nil) so the agent follows the global active profile.
 func (d *DB) SetAgentLLMProfile(key string, id *int64) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -889,6 +905,36 @@ func (d *DB) SeedPromptIfEmpty(agentID int64, tmpl string) error {
 		return nil // already seeded or user-edited → leave it
 	}
 	_, err := d.SavePrompt(agentID, tmpl, "built-in default", "system")
+	return err
+}
+
+// TranslateSystemPrompt keeps an operator-edited prompt intact. Only a current
+// system prompt that still contains Chinese or Korean text receives a new
+// Portuguese version; the previous version remains in the history.
+func (d *DB) TranslateSystemPrompt(agentID int64, translated string) error {
+	var current, updatedBy string
+	err := d.QueryRow(`SELECT p.template_text,COALESCE(p.updated_by,'') FROM agents a
+JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&current, &updatedBy)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if updatedBy != "system" || current == translated {
+		return nil
+	}
+	foreign := false
+	for _, r := range current {
+		if r >= 0x3000 && r <= 0x9fff || r >= 0xac00 && r <= 0xd7a3 {
+			foreign = true
+			break
+		}
+	}
+	if !foreign {
+		return nil
+	}
+	_, err = d.SavePrompt(agentID, translated, "Tradução para português do Brasil", "system")
 	return err
 }
 

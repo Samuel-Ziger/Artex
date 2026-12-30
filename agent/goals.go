@@ -54,19 +54,28 @@ Call set_goals to submit the results.`
 // on released DBs and can't be edited away — same pattern as the trafficTool tail.
 const goalsScopeTail = `
 
-**Extra duty: register the test asset scope**
-Besides decomposing goals, you must also identify the **explicitly stated test asset scope** from the "task goal / task description" and register it via add_task_scope (this task's ` + taskScopeLabel + `: the denominator of asset test coverage, and the root under which auto-added hosts count). **Minimal-scope principle: register only the one target the user explicitly named — never enlarge it on your own.**
-- The goal is a URL or a host-bearing address (e.g. https://xxx.example.com/path, app.example.com) → take its **full hostname**, kind=subdomain, value=full hostname.
-  Example: goal https://a1b2c3.lab.example.net/path → kind=subdomain, value=a1b2c3.lab.example.net (**not** example.net).
-  **Never** shrink a subdomain-bearing hostname to its root domain — registering all of example.com upon seeing xxx.example.com expands the scope beyond the user's target, violating the minimal-scope principle.
-- Only when the user gives a **bare root domain with no subdomain** (e.g. simply example.com), or explicitly says "the whole site / all subdomains / the entire domain" → use kind=root_domain, value=example.com.
-- A bare IP or network range → kind=ip / cidr, value=IP or CIDR.
-- Do **not** register a company scope (company) — the task has just been created and the asset system usually has no such company yet, so registration would fail; company-level scope is handled in the later plan phase.
-Other rules:
-- Only register scope **explicitly written in the goal/description**; never invent or infer unmentioned domains/IPs.
-- In reason, briefly state which sentence the entry is based on, for auditing.
-- If the goal/description contains no explicit asset scope, do **not** call add_task_scope.
-Register the scope via add_task_scope first (if any), then call set_goals to submit the goals.`
+**Registre o escopo de ativos autorizado**: extraia da descrição e do objetivo somente os alvos explicitamente indicados e use add_task_scope. Nunca amplie o escopo por inferência.
+- URL ou nome de host com subdomínio: kind=subdomain e value=nome completo do host. Para https://a1b2c3.lab.example.net/path, registre a1b2c3.lab.example.net, nunca example.net.
+- Domínio raiz sem subdomínio, ou autorização expressa para todos os subdomínios: kind=root_domain.
+- IP ou rede: kind=ip ou kind=cidr.
+- Não registre company nesta etapa. Indique em reason a frase que autoriza o alvo.
+Se não houver alvo explícito, não chame add_task_scope. Registre o escopo antes de set_goals.`
+
+// goalsSystem assembles the goals-decomposer system prompt: the rendered body
+// [A] (DB-overridable), the code-owned scope-extraction tail when add_task_scope
+// is wired (withScope), and the code-owned Korean output-language tail [C] last —
+// mirroring chatSystem/plannerSystem so a DB-edited body can never drop the tail.
+// DecomposeGoalsWithProvider and the localization test share this one assembly, so
+// the langDirective tail can't drift between runtime and test. EngagementDescription
+// is intentionally left empty: the task description rides in the user message, not
+// the {{.EngagementDescription}} var (see DecomposeGoalsWithProvider).
+func goalsSystem(dataDir string, withScope bool) string {
+	sys := renderSystem("goals", goalsDefaultTmplPt, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	if withScope {
+		sys += goalsScopeTail
+	}
+	return sys + langDirective(resolveOutputLang())
+}
 
 // GoalSpec is one decomposed objective.
 type GoalSpec struct {
@@ -158,19 +167,21 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
 	// set_constraints is always available (it does not depend on the asset store): the body
 	// already contains the "extract operation constraints before decomposing goals" step
 	// (wording editable on the agent edit page); here we only need to wire the tool.
 	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
 	// Wire add_task_scope only when we have a real asset store + task to write to.
-	// The scope-extraction tail is appended in lockstep so the prompt never asks for
-	// a tool that isn't present.
-	if as != nil && taskID > 0 {
+	// The scope-extraction tail is appended in lockstep (via goalsSystem's withScope)
+	// so the prompt never asks for a tool that isn't present.
+	withScope := as != nil && taskID > 0
+	if withScope {
 		tools = append(tools, tsx.addTaskScope())
-		sys += goalsScopeTail
 	}
-	sys += verificationGuidance
+	// goalsSystem is the single prompt assembly shared with the localization test
+	// (body + scope tail when withScope + the output-language tail last). The
+	// configured destination policy (verificationGuidance) is appended after it.
+	sys := goalsSystem(dataDir, withScope) + verificationGuidance
 	userMsg := "Task goal:\n" + trimmedGoal
 	if d := strings.TrimSpace(desc); d != "" {
 		userMsg += "\n\nTask description (background information, may include target scope / flag count / engagement notes; for reference only — do not invent anything it does not mention):\n" + d

@@ -35,6 +35,7 @@ import (
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/notify"
 	"github.com/BaaRai/NeuroArtex/sandbox"
+	"github.com/BaaRai/NeuroArtex/scopenet"
 	"github.com/BaaRai/NeuroArtex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -1026,6 +1027,8 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 				res = actool.Text(actool.Capture(tc, out))
 			}
 		}
+	} else if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		res, err = scopenet.WrapBash(actool.NewBash(), s.m.pg, taskID).Call(ctx, bashIn, tc)
 	} else {
 		res, err = actool.NewBash().Call(ctx, bashIn, tc)
 	}
@@ -1092,6 +1095,8 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 				err = fmt.Errorf("[exit code %d]", sresp.ExitCode)
 			}
 		}
+	} else if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		body, err = execPythonInScope(ctx, s.m.pg, taskID, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
 	} else {
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}
@@ -1169,6 +1174,55 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 		}
 	}
 	return string(out), err
+}
+
+// execPythonInScope keeps custom Python tools behind the same kernel network
+// namespace and task proxy used by Bash. The script file stays in the writable
+// run directory, while the rest of the host filesystem is read-only.
+func execPythonInScope(ctx context.Context, database *db.DB, taskID int64, interp, key, code string, params map[string]any, workDir string, sessionEnv []string, timeout time.Duration) (string, error) {
+	toolsDir := filepath.Join(workDir, ".tools")
+	if err := os.MkdirAll(toolsDir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(toolsDir, key+"-*.py")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.WriteString(code); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	proxy, err := scopenet.New(database, taskID)
+	if err != nil {
+		return "", err
+	}
+	defer proxy.Close()
+	cmd, err := scopenet.Command(runCtx, proxy.SocketPath, workDir, sessionEnv, interp, tmp)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range params {
+		if sv, ok := scalarStr(v); ok {
+			cmd.Env = append(cmd.Env, "TOOL_"+strings.ToUpper(k)+"="+sv)
+		}
+	}
+	pj, _ := json.Marshal(params)
+	cmd.Stdin = bytes.NewReader(pj)
+	out, err := cmd.CombinedOutput()
+	body := string(out)
+	if runCtx.Err() == context.DeadlineExceeded {
+		body += "\n[tempo limite excedido]"
+	} else if err != nil {
+		body += "\n[falha: " + err.Error() + "]"
+	}
+	return body, nil
 }
 
 // ---------- http: native request + proxy ----------

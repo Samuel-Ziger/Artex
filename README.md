@@ -4,354 +4,237 @@
 
 # NeuroArtex
 
-**Autonomous Red Team & Penetration Testing Platform**
+**Sistema autônomo de testes de segurança com múltiplos agentes de IA (Red Team & Pentest)**<br>
+Backend em Go · interface em Next.js · dados em PostgreSQL
 
-*Enhanced fork of ARTEX — 21 extra Worker tools, risk assessment engine, C2 management API, 65 offensive skills, 29 MCP configs, PDF reports*
+*Fork aprimorado do ARTEX — 21 ferramentas extras de Worker, motor de avaliação de risco, API de gestão C2, 65 skills ofensivas, 29 configs MCP, relatórios em PDF*
+
+A interface e as respostas geradas usam **português do Brasil por padrão**. Em **Sistema → Configurações → Idioma de exibição**, também é possível escolher inglês, coreano, chinês, espanhol ou japonês.
+
+Português · [한국어](README.ko.md) · [中文](README.zh.md) · [Español](README.es.md) · [日本語](README.ja.md)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8.svg)](https://go.dev)
 [![Next.js](https://img.shields.io/badge/Next.js-16.5-000000.svg)](https://nextjs.org)
 
-[README em Portugues](README-pt-BR.md)
-
 </div>
 
 ---
 
-## Overview
-
-NeuroArtex is an enhanced fork of [ARTEX](https://github.com/Autumn-27/ARTEX), the LLM-driven autonomous penetration testing engine. It keeps ARTEX's entire execution flow intact (chat → task → worker → tools → findings) and adds:
-
-- **Risk Assessment Engine** (ported from ARTEX Ultra): `guard/risk.go` evaluates every tool call against honeypot databases, threat indicators, and Sigma detection rules — blocking, pausing, or restricting calls based on risk level
-- **21 extra Worker tools** for C2, evasion, reconnaissance, and honeypot detection
-- **C2 Management API**: 6 real HTTP endpoints to manage C2 frameworks from the UI
-- **WAF/Honeypot detection**: Passive classification of Cloudflare, AWS WAF, Akamai, Imperva, ModSecurity, SafeLine, Alibaba Cloud WAF + 13 honeypot product fingerprints
-- **65 offensive skills**, 8 C2 adapters, 29 MCP configs, PDF reports, auto-vote validation
-
-**What changes from ARTEX**: The guard chain gains a `RiskAssessor` that assesses every tool call before execution. The Worker gains 21 extra tools via `agent.NewWorker()`. The server gains 6 C2 management API endpoints. Everything else — the agent engine, model routing (llmpool/llmpolicy), budget tracking, finding verification, stagnation handling — works exactly as in upstream ARTEX.
-
-## Platform Comparison
-
-| Feature | ARTEX | NeuroSploit | NeuroArtex |
-|---------|-------|-------------|------------|
-| **Core Engine** | LLM-driven autonomous pentest | Agent-based offensive framework | ARTEX engine + risk assessment + 21 Worker tools |
-| **Risk Engine** | — | — | RiskEvaluator in guard chain: honeypots, IOCs, Sigma rules, WAF detection |
-| **C2 Management** | — | — | 6 API endpoints: add/remove/test C2, list sessions |
-| **C2 Adapters** | — | — | 8 Python adapters (CS, Sliver, Havoc, Mythic, BRC4, MSF, Empire, Adaptix) |
-| **C2 in Worker** | — | — | 10 tools: generate beacons, execute commands, upload/download, MITRE techniques |
-| **Stealth Engine** | — | — | WAF-evasive payloads (8 WAFs, 7 categories), TLS fingerprint rotation |
-| **Prompt Shield** | — | — | Protects LLM from prompt injection in hostile target output |
-| **EDR Scoring** | — | — | Evasion score against 6 EDR platforms (knowledge base, not runtime bypass) |
-| **AD Attack Paths** | — | — | BloodHound import + Dijkstra shortest-path computation |
-| **Credential Intel** | — | — | Cross-service correlation, smart spray logic, ADCS cert abuse detection |
-| **LOLBins Catalog** | — | — | Windows/Linux/macOS LOLBin lookup by OS and MITRE technique |
-| **Cloud Attack** | — | — | AWS/Azure/GCP privesc chain computation (real CLI via skills) |
-| **OOB Server** | Built-in DNS/HTTP | — | Extended with LDAP/SMTP/FTP + Burp Suite MCP bridge |
-| **PDF Reports** | md/csv/json export | — | Typst-based PDF with TCM Security template structure |
-| **Auto-Vote** | Manual retest | — | Auto-schedule retest for low-confidence findings (opt-in) |
-| **MCP Configs** | — | — | 29 pre-configured tool integrations |
-| **Skills** | ~40 | 533 agent definitions | 65 skills + 533 offensive agents |
-| **Adversary Emulation** | — | — | 15 APT profiles (APT28/29/41, Lazarus, Volt Typhoon, etc.) |
-| **ICS/OT** | — | — | 10 industrial protocol skills (Modbus, OPC-UA, S7comm, etc.) |
-| **Themes** | 4 | — | 7 (+ NeuroArtex, Cyber Dark, Red Team) |
-
----
-
-## Screenshots
-
-### Dashboard
-<img src="docs/screenshots/01-dashboard.jpg" width="800" alt="Dashboard" />
-
-### Tasks
-<img src="docs/screenshots/02-tasks.jpg" width="800" alt="Tasks" />
-
-### Findings
-<img src="docs/screenshots/03-findings.jpg" width="800" alt="Findings" />
-
-### Chat
-<img src="docs/screenshots/05-chat.jpg" width="800" alt="Chat" />
-
----
-
-## How It Works
-
-NeuroArtex injects **21 extra tools** into the ARTEX Worker LLM at `server/task_llm.go:893`:
-
-```go
-wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window,
-    s.agentMaxTurns("worker"), s.neuroArtexExtraTools()...)
-```
-
-The Worker LLM sees these tools alongside ARTEX's built-in ~50 tools and **decides autonomously** when to use them based on the task context.
-
-### Risk Assessment Engine (guard chain)
-
-Every tool call now passes through a `RiskEvaluator` before execution:
-
-1. **Honeypot check**: Targets are matched against assets flagged as honeypots in the DB (`db/security_honeypot.go`)
-2. **Threat indicator matching**: Domain/IP/URL IOCs from `sec_threat_indicators` table are checked
-3. **Sigma rule matching**: Active detection rules (CommandLine|contains) are evaluated against shell commands
-4. **WAF classification**: HTTP responses are passively classified against 7 WAF vendors (`security/policy/waf.go`)
-5. **Risk verdicts**: `block` (Critical), `pause` → human approval (High), `restrict` → read-only (Medium), `allow` (Low/Info)
-
-This is wired into `guard/guard.go:preToolUse` → runs on **every** tool call, not just NeuroArtex tools.
-
-### C2 Management API
-
-6 real HTTP endpoints registered in `server/server.go`:
-
-| Endpoint | Method | What it does |
-|----------|--------|-------------|
-| `/api/neuroartex/c2` | GET | List configured C2 frameworks (tokens masked) |
-| `/api/neuroartex/c2` | POST | Add/update a C2 adapter |
-| `/api/neuroartex/c2/{name}` | DELETE | Remove a C2 adapter |
-| `/api/neuroartex/c2/{name}/test` | POST | Test C2 connectivity (calls Python adapter) |
-| `/api/neuroartex/c2/{name}/sessions` | GET | List active sessions/beacons |
-| `/api/neuroartex/settings` | GET | NeuroArtex-specific settings |
+> ## 🚨 Uso autorizado
+>
+> Use este projeto **somente em ambientes próprios ou com autorização explícita por escrito**, dentro do escopo combinado. O ARTEX pode automatizar reconhecimento, exploração e outras etapas de um teste de segurança; o uso indevido pode causar danos reais.
+>
+> Não execute varreduras, sondagens ou exploração em sistemas de terceiros sem permissão. Para aprender e validar o funcionamento, use laboratórios isolados, como OWASP Juice Shop ou DVWA. Consulte o [guia de defesa e detecção](docs/defense-en.md), em inglês, e a seção [Licença e responsabilidade](#licença-e-responsabilidade).
 
-### 21 Extra Worker Tools
+O ARTEX coordena agentes baseados em modelos de linguagem para **dividir objetivos, usar ferramentas e registrar ativos, fatos e vulnerabilidades em grafos**. O backend em Go pode incorporar a interface Next.js em um único executável. O PostgreSQL armazena os dados da aplicação.
 
-| Tool | What it does | Requires |
-|------|-------------|----------|
-| `neuroartex_shield_scan` | Detects prompt injection in tool output | Nothing (Go) |
-| `neuroartex_stealth_request` | Builds HTTP request with TLS fingerprint impersonation | Nothing (Go) |
-| `neuroartex_evasive_payloads` | Generates WAF-bypassing XSS/SQLi/CMDi/SSRF/XXE/SSTI payloads | Nothing (Go) |
-| `neuroartex_edr_check` | Scores evasion techniques against 6 EDR platforms | Nothing (Go) |
-| `neuroartex_oob_listener` | Allocates OOB callback URL (HTTP/DNS) for blind testing | ARTEX_OOB_PUBLIC_URL |
-| `neuroartex_adversary_profile` | Loads TTPs from 15 APT groups | Nothing (skills) |
-| `neuroartex_ics_skill` | Loads ICS/OT protocol assessment skills | Nothing (skills) |
-| `neuroartex_lolbin_lookup` | LOLBin catalog lookup by OS and purpose | Nothing (Go) |
-| `neuroartex_credential_correlate` | Cross-service credential analysis | Nothing (Go) |
-| `neuroartex_skill` | Generic loader for all 65 skill categories | Nothing (skills) |
-| `neuroartex_c2_status` | Check C2 framework connectivity | C2 configured |
-| `neuroartex_c2_sessions` | List active C2 sessions/beacons | C2 configured |
-| `neuroartex_c2_execute` | Execute command via C2 session | C2 + active session |
-| `neuroartex_c2_generate` | Generate beacon/implant through C2 | C2 configured |
-| `neuroartex_c2_upload` | Upload file to target via C2 | C2 + active session |
-| `neuroartex_c2_download` | Download file from target via C2 | C2 + active session |
-| `neuroartex_install_tool` | Install tool at runtime (apt/pip) | Docker runtime |
-| `neuroartex_check_tools` | Check which tools are available | Nothing |
-| `neuroartex_operation_plan` | Generate operational plan (7 phases) | Nothing |
-| `neuroartex_execute_technique` | Execute MITRE technique via C2 | C2 + active session |
-| `neuroartex_honeypot_detect` | Detect honeypots, decoys, canary tokens in target responses | Nothing (Go) |
+Esta edição deriva do projeto [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), distribuído sob AGPL-3.0. Os prompts padrão dos agentes, a interface, os relatórios e as respostas foram adaptados para português do Brasil. Evidências e trechos técnicos preservam o texto original.
 
-## C2 Framework Adapters
+## Índice
 
-8 Python adapters in `c2/adapters/` — called by the C2 tools via `exec.Command("python3", ...)`:
+- [Recursos desta edição](#recursos-desta-edição)
+- [Recursos do NeuroArtex (motor ofensivo)](#recursos-do-neuroartex-motor-ofensivo)
+- [Capturas de tela](#capturas-de-tela)
+- [Instalação e primeira execução](#instalação-e-primeira-execução)
+- [Configuração](#configuração)
+- [Arquitetura](#arquitetura)
+- [Defesa e detecção](#defesa-e-detecção)
+- [Desenvolvimento](#desenvolvimento)
+- [Licença e responsabilidade](#licença-e-responsabilidade)
 
-| Framework | Protocol | Adapter |
-|-----------|----------|---------|
-| Cobalt Strike | Aggressor/REST | `cobaltstrike.py` |
-| Sliver | gRPC + mTLS | `sliver.py` |
-| Havoc | WebSocket | `havoc.py` |
-| Mythic | GraphQL | `mythic.py` |
-| Brute Ratel C4 | REST API | `bruteratel.py` |
-| Metasploit | MSFRPC | `metasploit.py` |
-| Empire | REST API | `empire.py` |
-| Adaptix C2 | REST API | `adaptix.py` |
+## Recursos desta edição
 
-Configure in `c2/c2-config.json` with framework URL and API key. The Worker uses C2 tools when the engagement requires post-exploitation, persistence, or lateral movement.
+- **Saída em vários idiomas:** português do Brasil por padrão, com cinco outros idiomas selecionáveis. Comandos, URLs, código e logs brutos mantêm sua forma original para preservar as evidências.
+- **Provedores de modelo:** chaves de API, endpoints compatíveis com OpenAI e conexão de um plano ChatGPT elegível por OAuth. Consulte o [guia de integração com o plano ChatGPT](docs/chatgpt-plan-integration.md).
+- **Codex CLI para modelos Sol:** o provedor `codex-cli` usa a instalação local do Codex, permite o nível de esforço `ultra` e solicita Daybreak Blue nas execuções dos agentes. A disponibilidade efetiva depende da conta e do Codex CLI instalados. As skills e os servidores MCP configurados no Codex podem ser consultados por ele; as ferramentas do ARTEX continuam sendo executadas e registradas pelo ARTEX.
+- **Claude Code e OpenRouter:** perfis `claude-cli` usam a sessão autenticada do Claude Code, com seleção de Mythos 5.1, Mythos 5.2, Opus 5 e Sonnet 5. O acesso a recursos de segurança depende da conta Anthropic. Perfis `openrouter` aceitam chave, URL e identificador de modelo configurados na interface.
+- **RAG e HexStrike:** o Compose inicia serviços isolados para o RAG local, em modo somente leitura, e para o HexStrike. Os agentes Pesquisa Interna e Steroids recebem apenas o MCP correspondente.
+- **Versões e CVEs candidatas:** ao encontrar um serviço ou aplicação numa tarefa ativa, o agente Reconhecimento de versões registra produto, versão, distribuição, revisão do pacote, método, evidência, data e confiança por campo. Uma nova observação aciona o agente Inteligência de CVEs, que consulta boletins do fornecedor e da distribuição antes de correlacionar CVE.org, NVD e OSV. O CISA KEV só altera a prioridade. As candidatas aparecem no painel do ativo e geram uma pista para o planejador quando há uma condição concreta a verificar. Uma CVE candidata não é uma vulnerabilidade confirmada; somente o worker pode registrar um achado após reproduzir a falha. PoCs públicas ficam como referência, sem execução automática. Tarefas pausadas não recebem novas análises.
+- **Observabilidade e defesa:** grafos de ativos e exploração, histórico das etapas, guia de defesa, regras de detecção e indicadores.
 
-## PDF Report Generation
+## Recursos do NeuroArtex (motor ofensivo)
 
-Generates professional pentest reports via [Typst](https://typst.app/):
+Esta edição integra o motor ofensivo do NeuroArtex: além das ~50 ferramentas nativas do ARTEX, o LLM do Worker recebe **21 ferramentas extras** e decide de forma autônoma quando usá-las conforme o contexto da tarefa.
 
-- **Structure based on** [TCM Security Sample Report](https://github.com/hmaverickadams/TCM-Security-Sample-Pentest-Report)
-- **Sections**: Cover page, table of contents, executive summary with severity breakdown, risk rating bars, individual findings with CVSS/PoE/evidence/counterevidence, methodology
-- **Per-target**: Generate reports for specific engagements, not everything
-- **Customizable**: Company name, assessor, logo, date range, classification level
-- **API**: `GET /api/findings/export?format=pdf&company=...&assessor=...`
-- **Requires**: `typst` binary in PATH
+- **Motor de avaliação de risco (guard chain):** toda chamada de ferramenta passa por um `RiskEvaluator` antes de executar — verificação de honeypot, correlação de indicadores de ameaça (IOCs), regras Sigma sobre comandos de shell e classificação passiva de WAF (7 fornecedores). Vereditos: `block` (crítico), `pause` → aprovação humana (alto), `restrict` → somente leitura (médio), `allow`. Ligado em `guard/guard.go`.
+- **21 ferramentas extras do Worker:** detecção de prompt injection, requisições com impersonação de fingerprint TLS, geração de payloads evasivos de WAF (XSS/SQLi/CMDi/SSRF/XXE/SSTI), pontuação de evasão de EDR, listener OOB (HTTP/DNS), perfis de adversários (15 grupos APT), skills de ICS/OT, catálogo de LOLBins, correlação de credenciais, detecção de honeypots/canários e as ferramentas de C2.
+- **API de gestão de C2:** endpoints HTTP sob `/api/neuroartex/c2` para listar, adicionar, remover e testar frameworks de C2 e listar sessões/beacons. 8 adaptadores Python em `c2/adapters/` (Cobalt Strike, Sliver, Havoc, Mythic, Brute Ratel C4, Metasploit, Empire, Adaptix); configure em `c2/c2-config.json`.
+- **Relatórios em PDF:** geração de relatórios de pentest via [Typst](https://typst.app/) (requer o binário `typst` no PATH): capa, sumário executivo, barras de gravidade, achados com CVSS/evidência e metodologia (`GET /api/findings/export?format=pdf`).
+- **Revalidação automática de achados (auto-vote):** reteste automático e independente de achados de baixa confiança (opcional, em Configurações → `neuroartex_auto_vote`), usando o sistema de reteste nativo do ARTEX.
+- **Stealth, shield e evasão:** motor de evasão de WAF (8 perfis, 7 categorias de payload, 10 codificações, impersonação TLS), escudo de prompt injection (sanitização antes de a saída chegar ao agente) e base de pontuação de evasão de EDR (6 plataformas).
+- **AD e credenciais:** análise de caminhos de ataque em Active Directory (importação BloodHound, caminho mínimo de Dijkstra, 35+ técnicas, ADCS ESC1–ESC13) e inteligência de credenciais entre serviços (9 tipos, spray ciente de bloqueio, análise de senha).
+- **Skills, MCPs e agentes:** 65 categorias de skills (arquivos markdown com comandos reais), 29 definições de servidores MCP pré-configuradas em `mcp/configs/` (detecção automática com `./scripts/setup-mcps.sh`) e 533 definições de agentes ofensivos em `agents_md/` (do NeuroSploit).
 
-## Auto-Vote Finding Validation
+## Capturas de tela
 
-Automatic re-verification of low-confidence findings (opt-in):
+As imagens abaixo mostram a interface em inglês com dados fictícios de um laboratório local. A interface pode ser alterada para português nas configurações.
 
-- Enabled via Settings → `neuroartex_auto_vote` = `true`
-- When a finding has PoE level < 2, or is high/critical without confidence rationale, a retest is automatically scheduled
-- Uses ARTEX's native retest system (`db/finding_retests.go`) — a fresh agent re-verifies the finding independently
-- Hooked into the scheduler's `fireFindings` loop — runs on every new finding
+<p align="center">
+  <img src="screenshots/en/dashboard.png" width="900" alt="Visão geral do painel"><br>
+  <sub><b>Painel:</b> tarefas, achados, ativos, consumo de tokens e atividade.</sub>
+</p>
 
-## Stealth Engine
+<p align="center">
+  <img src="screenshots/en/findings.png" width="900" alt="Lista de achados"><br>
+  <sub><b>Achados:</b> resultados por gravidade, estado, ativo e tarefa, com exportação em CSV.</sub>
+</p>
 
-WAF-evasive payload generation and TLS fingerprint rotation (`stealth/`):
+<p align="center">
+  <img src="screenshots/en/chat.png" width="900" alt="Conversa durante a execução"><br>
+  <sub><b>Conversa:</b> acompanhamento da execução e envio de orientações ao agente.</sub>
+</p>
 
-- **8 WAF profiles**: Cloudflare, Akamai, AWS WAF, Imperva, F5, ModSecurity, Sucuri, Barracuda
-- **7 payload categories**: XSS, SQLi, command injection, path traversal, SSTI, SSRF, XXE
-- **10 encoding methods**: URL, double URL, HTML entity, Unicode, base64, hex, octal, mixed case, comment insertion, whitespace
-- **TLS fingerprint impersonation**: Chrome, Firefox, Safari, Edge profiles
-- **25 tests passing**
+As capturas da interface original em chinês estão no [README em chinês](README.zh.md#截图预览).
 
-## Prompt Injection Shield
+## Instalação e primeira execução
 
-Protection against hostile targets injecting instructions into LLM tool output (`shield/`):
+### Opção 1: Docker Compose
 
-- **12 dangerous patterns**: role assumption, ignore instructions, system prompt override, base64 payloads, etc.
-- **Automatic sanitization** before output reaches the LLM agent
-- **Risk scoring**: high/medium/low per output
-- **15 tests passing**
-
-## EDR Evasion Scoring
-
-Knowledge base for evasion technique scoring (`evasion/`):
-
-- **6 EDR profiles**: CrowdStrike Falcon, SentinelOne, Microsoft Defender, Elastic Security, Carbon Black, Cortex XDR
-- **Techniques scored**: Direct/Indirect Syscalls, NTDLL Unhooking, Module Stomping, Sleep Encryption, Stack Spoofing, Thread Pool Abuse, Hardware Breakpoints
-
-## AD Attack Path Engine
-
-Active Directory attack path analysis (`adpath/`):
-
-- **BloodHound JSON/gzip import**: users, computers, groups, domains, OUs, GPOs, cert templates
-- **Dijkstra shortest-path** computation (up to 5 paths)
-- **35+ techniques**: Kerberoast, AS-REP Roast, DCSync, Shadow Credentials, RBCD, ADCS ESC1-ESC13
-- **Risk scoring** with remediation recommendations
-
-## Credential Intelligence
-
-Cross-service credential analysis (`credint/`):
-
-- **9 credential types**: plaintext, NTLM, Kerberos TGT/TGS, certificate, OAuth, API key, SSH key, AWS key
-- **Smart spray logic**: lockout-aware, 9 protocols
-- **ADCS abuse**: ESC1-ESC13 attack identification
-- **Password analysis**: entropy, pattern detection
-
-## Skills (65 Categories)
-
-Skills are markdown files that the Worker LLM reads and executes via Bash. Each skill has real commands — not stubs.
-
-**Offensive skills**: AD (Kerberoasting, ADCS, coercion/relay, delegation, GPO), Web (SQLi, XSS, SSRF, SSTI), Cloud (AWS/Azure/GCP privesc), Mobile (Android/iOS), Exploit Dev, Reverse Engineering, Red Team Ops, C2 Ops, Post-Exploitation, Stealth
-
-**Operations skills**: Cloud assessment (real aws/az/gcloud CLI), container escape (nsenter, mount, cgroup), multi-pivot (chisel, ligolo, SSH), exfiltration (DNS/HTTP/ICMP/SMB), defense evasion (AMSI/ETW/EDR bypass), cleanup (log clearing, artifact removal), phishing engine (GoPhish, Evilginx3)
-
-**Assessment skills**: 15 APT adversary emulation profiles, 10 ICS/OT protocol skills, decoy/honeypot detection, OPSEC, finding protocol
-
-24 skills have `mcps:` bindings that gate specific MCP tools.
-
-## MCP Configs (29 Tools)
-
-Pre-configured MCP server definitions in `mcp/configs/`:
-
-| Category | Tools |
-|----------|-------|
-| Scanning | Nmap, Nuclei, Nikto, WPScan, ZAProxy, Feroxbuster |
-| Fuzzing | FFuf, Gobuster, Dirsearch |
-| Exploitation | SQLMap, Metasploit, Burp Suite |
-| Recon | Subfinder, Amass, Httpx |
-| AD/Network | BloodHound, CrackMapExec, Impacket, Responder |
-| Cracking | Hashcat, John |
-| RE/Analysis | Radare2, Frida, Ghidra |
-| C2 | Cobalt Strike |
-| Mobile | ADB |
-| Browser | Playwright |
-| Traffic | Wireshark (tshark) |
-| Evasion | WAF Evasion |
-
-Auto-detect installed tools: `./scripts/setup-mcps.sh`
-
-## 533 Offensive Agents
-
-Agent definitions from [NeuroSploit](https://github.com/JoasASantos/NeuroSploit) in `agents_md/` — vulnerability classes, infrastructure attacks, code analysis, attack chains, mobile security, recon, AI/LLM security.
-
----
-
-## Quick Start
-
-### Docker (Recommended)
+Requisitos: Docker e Docker Compose. O Compose compila as imagens locais (ARTEX, RAG e HexStrike) a partir do código — a imagem do ARTEX é construída em múltiplos estágios (frontend Next.js e binário Go), sem binário pré-compilado no contexto do build. Confira `ARTEX_RAG_PATH` no `.env`.
 
 ```bash
-git clone https://github.com/JoasASantos/NeuroArtex.git
+git clone https://github.com/BaaRai/NeuroArtex.git
 cd NeuroArtex
-docker compose -f docker-compose.neuroartex.yml up -d
+cp .env.example .env
+# Defina uma senha forte em POSTGRES_PASSWORD e confira ARTEX_RAG_PATH no .env.
+docker compose up -d --build
+docker compose logs artex
 ```
 
-### Automated Setup
+Abra `http://localhost:8787`. Na primeira visita, crie a senha do administrador em `/setup` usando o token mostrado nos logs (`docker compose logs artex`). O serviço escuta apenas em `127.0.0.1` por padrão. As pastas `./data`, `./skills` e `./.secrets` ficam no host e persistem quando o contêiner é recriado.
+
+O Compose usa um PostgreSQL próprio no volume `pgdata`. Se você já usa um banco PostgreSQL externo com tarefas, ajuste a conexão antes de substituir a instalação atual; não inicie uma segunda instância do ARTEX sobre o mesmo banco. A pasta do RAG é montada somente para leitura em `/opt/rag`, e seu MCP fica acessível apenas na rede privada do Compose.
+
+### Opção 2: compilar este código
+
+Requisitos: Go, Node.js/npm e PostgreSQL. Inicie um banco local ou use `docker compose up -d postgres`; configure a conexão com `ARTEX_PG_DSN` ou em `config.json`. Para gerar o executável com a interface integrada:
 
 ```bash
-git clone https://github.com/JoasASantos/NeuroArtex.git
-cd NeuroArtex
-chmod +x setup.sh
-./setup.sh
+cd web && npm ci && npm run build:static && cd ..
+rm -rf server/webui/dist && mkdir -p server/webui/dist
+cp -a web/out/. server/webui/dist/
+CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+./start.sh
 ```
 
-### From Source
+O `npm ci` precisa instalar as dependências de desenvolvimento. Se `NODE_ENV=production` estiver definido, use `npm ci --include=dev`. O `start.sh` (`start.bat` no Windows) supervisiona o processo e oferece suporte à atualização pela interface. A aplicação fica em `http://localhost:8787`.
+
+Para usar **Sol, Ultra e Daybreak** com esta compilação, instale o Codex CLI na máquina que executa o ARTEX e faça login com a mesma conta de sistema operacional do serviço. Em **Sistema → LLM**, crie um perfil no formato **Codex CLI (Sol · Daybreak Blue)**, escolha um modelo Sol disponível, defina o esforço `ultra`, teste a conexão e ative o perfil. O ARTEX aceita `gpt-6-sol` e `gpt-5.6-sol` nesse provedor; a execução solicita Daybreak Blue ao Codex CLI. Os MCPs e as skills devem estar configurados para essa mesma instalação do Codex.
+
+Para usar **Claude Code**, autentique o CLI com a conta que executa o serviço e crie perfis `claude-cli` em **Sistema → LLM**. Selecione Mythos 5.1 (`claude-mythos-5-1`), Mythos 5.2 (`claude-mythos-5-2`), Opus 5 ou Sonnet 5 e teste cada perfil. O ARTEX não altera a elegibilidade de acesso de segurança da conta Anthropic. Para **OpenRouter**, crie um perfil `openrouter`, informe a chave e o identificador exato do modelo desejado. Para **DeepSeek**, escolha `DeepSeek API`, informe a chave, teste o modelo `deepseek-flash` ou outro identificador disponível e ative o perfil quando quiser usá-lo como padrão. A URL inicial é `https://api.deepseek.com`; a chave também pode vir de `DEEPSEEK_API_KEY` no ambiente. Agentes sem perfil vinculado usam o perfil global padrão.
+
+Na instalação local, o ARTEX cadastra `rag-interno` como MCP stdio quando encontra `mcp_server.py` no caminho do RAG. O script `rag/run_mcp.sh` usa a `.venv` desse projeto. O MCP `hexstrike` usa `hexstrike/run_mcp.sh`; com `ARTEX_HEXSTRIKE_AUTO_START=1`, `start.sh` inicia também o servidor HexStrike em `127.0.0.1:8888`.
+
+O agente **JS e APIs** usa as skills `api-recon` para mapear rotas e chamadas e `js-api-tests` para verificar hipóteses de segurança com evidências. Ele recebe o MCP `browser` quando estiver configurado. Na execução local, instale `@playwright/mcp` e o Chromium do Playwright com `npm install -g @playwright/mcp playwright && playwright install chromium`; a imagem do Compose já inclui ambos. O planner pode despachar JS e APIs para uma tarefa com intenção, ativos e evidências; o agente registra a saída estruturada no grafo. Sem um perfil próprio, segue a LLM global.
+
+Os **especialistas vinculados à tarefa** recebem `task_id`, `intent_id`, ativos, escopo e referências de evidência. O planner aciona somente o especialista indicado por um sinal no grafo. Além dos agentes de lógica de negócio, diff histórico e OWASP Top 10:2025, Pesquisa Interna, Steroids e JS e APIs também podem atuar em tarefas. Cada despacho mostra estado, conversa, tentativa e erro na tela da tarefa. Resultados confirmados acionam um validador independente, com acesso ao navegador e ao HexStrike, que registra a reprodução e a evidência vinculadas ao fato original. `report_finding` bloqueia achados ligados a esses despachos até a validação confirmar o efeito. O diff histórico consulta o CDX do Internet Archive, limita capturas e bundles do mesmo host e usa HEAD apenas como sinal de existência. Rotas encontradas só no Archive continuam hipóteses.
+
+Em **Sistema → Agentes**, vincule uma LLM principal e até duas reservas em ordem. O ARTEX tenta a reserva em falhas técnicas ou de cota antes de emitir a resposta ou executar uma ferramenta; recusa de segurança não provoca troca automática. Agentes de conversa podem escolher uma segunda LLM em paralelo: ambas usam ferramentas em sessões separadas e a comparação fica registrada na conversa. Reserve objetos de teste diferentes para cada ramo. Ao criar uma tarefa, a opção **Encerramento manual** mantém o trabalho aberto até o botão **Concluir tarefa**; no modo automático, o ARTEX aguarda as intenções e os especialistas ativos antes de encerrar.
+
+## Configuração
+
+### Banco de dados e modelos
+
+O banco pode ser configurado em `config.json` ou pela variável `ARTEX_PG_DSN`:
+
+```json
+{
+  "database": {
+    "host": "127.0.0.1", "port": 5432,
+    "user": "artex", "password": "sua-senha",
+    "dbname": "artex", "sslmode": "disable"
+  }
+}
+```
+
+Para usar provedores com chave de API, defina `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY` no ambiente, ou cadastre o perfil em **Sistema → LLM**. As variáveis opcionais `ARTEX_LLM_PROVIDER`, `ARTEX_LLM_MODEL`, `ARTEX_LLM_BASE_URL` e `ARTEX_LLM_PROXY` ajustam o provedor padrão. Para modelos externos compatíveis com OpenAI, configure a URL base correspondente.
+
+Um plano ChatGPT elegível pode ser conectado por **Sistema → LLM → Continuar com ChatGPT**, sem chave de API. A autenticação, o armazenamento local das credenciais e as limitações desse modo estão no [guia de integração](docs/chatgpt-plan-integration.md).
+
+### Idioma e agentes
+
+O idioma de exibição é escolhido nas configurações da interface. O ARTEX acrescenta uma instrução de idioma (`langDirective` em `agent/prompt.go`) às mensagens de sistema dos agentes. Prompts padrão e mensagens de interface estão em português do Brasil; termos técnicos e evidências podem continuar no idioma original. O número de workers por tarefa pode ser ajustado nas configurações do sistema; o padrão é 3.
+
+Modelos com canal de raciocínio podem consumir muitos tokens antes de produzir a resposta. Em perfis com limite de saída configurável, aumente `max_tokens` quando a resposta vier vazia. Alguns endpoints compatíveis com OpenAI rejeitam limites maiores que os aceitos pelo próprio modelo; nesse caso, ajuste o limite no perfil LLM.
+
+### Primeiro acesso e exposição na rede
+
+- **Conta inicial:** em `/setup`, informe o token de configuração exibido no log e crie a senha do usuário `ARTEX`. É possível definir `ARTEX_SETUP_TOKEN` antecipadamente ou inicializar a senha com `ARTEX_ADMIN_PASSWORD` (mínimo de 8 caracteres).
+- **Endereço:** `-addr` controla a interface e a API; o padrão local é `127.0.0.1:8787`. `-proxy` controla o proxy de captura de tráfego (porta 8788). Para acesso de outras máquinas, configure explicitamente o endereço ou `ARTEX_BIND_ADDR=0.0.0.0` no Compose após concluir a configuração inicial.
+- **Sessões:** mudar a senha invalida os tokens anteriores. Depois de recuperar uma conta comprometida, revise também ferramentas, MCPs, perfis LLM e notificações.
+- **CORS:** `ARTEX_CORS_ORIGINS` define as origens permitidas para chamadas de navegador à API. A interface integrada usa a mesma origem e normalmente não precisa dessa variável.
+- **HTTPS:** ao publicar a aplicação, mantenha a porta 8787 interna e exponha somente a porta 443 por um proxy reverso. Desative o buffering do fluxo SSE para que a atividade apareça em tempo real. Há um [exemplo de Nginx](README.zh.md#反向代理部署https--只开放-443) no README em chinês.
+
+## Arquitetura
+
+O ARTEX combina um backend Go, interface Next.js, PostgreSQL e agentes que usam o SDK [`norma`](https://github.com/Autumn-27/norma). O mecanismo central mantém **dois grafos**: um catálogo compartilhado de ativos e um registro da exploração de cada tarefa.
+
+```mermaid
+flowchart TB
+  UI["Interface Next.js"] --> API["API Go · autenticação · SSE"]
+  API --> ENG["Motor de tarefas"]
+  ENG --> PL["Planejador"]
+  ENG --> WK["Workers"]
+  PL --> EG[("Grafo de exploração")]
+  WK --> EG
+  WK --> AG[("Grafo de ativos")]
+  WK --> PX["Proxy de tráfego"]
+  PL -.-> EXT["MCP · skills · memória · relatórios"]
+  WK -.-> EXT
+```
+
+- **Grafo de ativos:** reúne domínios, subdomínios, IPs, serviços, aplicações e endpoints. É compartilhado entre tarefas e evita duplicações.
+- **Grafo de exploração:** registra objetivos, intenções, fatos, achados e orientações de uma tarefa, com os vínculos entre cada etapa.
+- **Âncoras:** associam fatos, intenções e achados aos ativos concretos que os originaram.
+- **Planejador:** lê o estado dos grafos e cria novas intenções quando há uma direção de investigação ainda não coberta.
+- **Worker:** recebe uma intenção, executa ferramentas, registra o processo e grava os resultados. Outros workers podem consultar os registros de execução por `search_all_worker_traces`, `list_worker_traces` e `get_worker_trace`.
+
+O motor reage às mudanças nos grafos: desperta o planejador, distribui as intenções e espera os workers registrarem novos resultados. Uma lista de planejamento compartilhada entre rodadas mantém a ordem de etapas dependentes. A aplicação também oferece conversa com um agente durante a tarefa.
+
+## Defesa e detecção
+
+O repositório inclui material para equipes de defesa observarem e responderem à atividade de agentes autônomos:
+
+- [Guia de defesa e detecção](docs/defense-en.md), em inglês, e [versão em coreano](docs/defense-ko.md): indicadores, medidas de proteção, exemplos de regras e resposta a incidentes.
+- [Regras de detecção](detections/): Sigma para logs e SIEM, Suricata para tráfego de rede e uma [camada MITRE ATT&CK](detections/attack/).
+- [Indicadores legíveis por máquina](detections/indicators/): CSV e evento MISP com a origem de cada indicador.
+- [Triagem de host](detections/triage/artex_host_triage.py): script de leitura para investigar uma máquina suspeita sem depender de SIEM.
+- [Testes das detecções](detections/tests/): verificam regras, indicadores e o script de triagem.
+
+Para contribuir com regras, consulte as [orientações de contribuição](CONTRIBUTING.en.md#contributing-detection-rules-and-detection-tests), em inglês.
+
+## Desenvolvimento
 
 ```bash
-# Backend
-go build -o neuroartex ./cmd/artex
-go build -o neuroartex-mcp ./cmd/neuroartex-mcp-server
-
-# Frontend
-cd web && npm install && npm run build
-
-# Start
-./neuroartex -data ./data -key ./keys -config ./config.json
+./dev.sh                    # backend, proxy e interface de desenvolvimento
+go test ./...               # testes do backend
+cd web && npm run dev       # interface com atualização automática
 ```
 
-## Configuration
+Sem `-tags embedui`, `go run ./cmd/artex` não incorpora a interface. Para uma prévia sem backend, execute `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`. O [histórico de mudanças](CHANGELOG.en.md) e o [README em chinês](README.zh.md#开发) trazem mais detalhes do projeto de origem.
 
-Copy `config.example.json` to `config.json`:
+## Licença e responsabilidade
 
-- **database** — PostgreSQL connection
-- **c2** — C2 framework connections (see `c2/c2-config.json`)
-- **subscription** — MCP server settings and external agent providers
+### Licença
 
-ARTEX's native model routing, budget, and all other settings work as documented upstream.
+O código é distribuído sob a **GNU Affero General Public License v3.0 (AGPL-3.0)**. Leia os termos integrais em [LICENSE](LICENSE). A licença define os direitos e as obrigações de uso, modificação e distribuição, inclusive a disponibilização do código fonte correspondente quando uma versão modificada é oferecida a usuários por uma rede.
 
----
+### Uso responsável
 
-## Project Structure
+Use o ARTEX apenas em sistemas próprios ou dentro de um escopo de teste **explicitamente autorizado por escrito**. Respeite a legislação aplicável a segurança de redes, proteção de dados e crimes informáticos. Em particular, trate dados pessoais acessados durante um teste conforme as regras da jurisdição pertinente. O projeto original destaca as leis sul-coreanas de redes e proteção de dados.
 
-```
-NeuroArtex/
-├── cmd/                        # Go binaries
-│   ├── artex/                  # Main server
-│   └── neuroartex-mcp-server/  # MCP server
-├── server/                     # HTTP API + NeuroArtex hooks
-│   ├── neuroartex_bridge.go    # Lazy-init bridge for extra tools
-│   ├── finding_autovote.go     # Auto-vote system
-│   └── neuroartex_scheduler_hook.go  # OnFinding hook
-├── integration/                # Worker tools bridge + C2 bridge
-│   ├── tools_bridge.go         # 10 capability tools as actool.CoreTool
-│   ├── tools_c2_bridge.go      # 10 C2 tools
-│   ├── offensive.go            # Capability registry
-│   └── enhanced.go             # Shield + stealth integration
-├── shield/                     # Prompt injection detection (15 tests)
-├── stealth/                    # WAF-evasive payloads + TLS fingerprint (25 tests)
-├── evasion/                    # EDR evasion scoring
-├── adpath/                     # AD attack path (BloodHound + Dijkstra)
-├── credint/                    # Credential intelligence
-├── lolbins/                    # LOLBins catalog
-├── cloudattack/                # Cloud privesc chains
-├── oob/                        # OOB callback server (HTTP/DNS/LDAP/SMTP)
-├── burp/                       # Burp Suite MCP bridge
-├── report/                     # PDF generation (pdf.go + Typst templates)
-├── c2/adapters/                # 8 C2 Python adapters
-├── skills/                     # 65 offensive skill categories
-├── agents_md/                  # 533 agent definitions (from NeuroSploit)
-├── mcp/configs/                # 29 pre-configured MCP tool integrations
-├── tools/                      # Python tool integrations
-│   ├── radare2/                # Radare2 client
-│   ├── frida/                  # Frida advanced
-│   ├── browser/                # Playwright + DevTools
-│   ├── adb/                    # ADB bridge
-│   ├── network/                # Nmap, Masscan, Nuclei
-│   ├── evasion/                # WAF bypass + honeypot detector
-│   └── http/                   # HTTP toolkit
-├── web/                        # Next.js frontend
-├── scripts/setup-mcps.sh       # MCP auto-detect
-├── setup.sh                    # Automated installer
-├── Dockerfile.neuroartex       # Multi-stage Docker build
-└── docker-compose.neuroartex.yml
-```
+### Isenção de responsabilidade
 
-## Based On
+O software é fornecido **“COMO ESTÁ”**, sem garantias. O usuário é responsável por planejar, autorizar e conduzir suas atividades de forma legal e segura. Consulte o arquivo de licença para os termos jurídicos aplicáveis.
 
-- [ARTEX](https://github.com/Autumn-27/ARTEX) — Core autonomous pentest engine
-- [ARTEX-Ultra](https://github.com/markmini1234/ARTEX-Ultra) — Detection rules, self-update, hardened compose
-- [artex-arsenal-kit](https://github.com/JoasASantos/artex-arsenal-kit) — Offensive skills, C2 adapters, tools
-- [NeuroSploit](https://github.com/JoasASantos/NeuroSploit) — 533 offensive agent definitions
+## Projeto de origem
 
-## License
+Esta edição une o guia e as adaptações em português do Brasil do ARTEX (Samuel) ao motor ofensivo do NeuroArtex. Créditos da linhagem:
 
-GNU Affero General Public License v3.0 — see [LICENSE](LICENSE).
+- Repositório original: [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) — motor autônomo de pentest.
+- [ARTEX-Ultra](https://github.com/markmini1234/ARTEX-Ultra) — regras de detecção, atualização automática, compose reforçado.
+- [artex-arsenal-kit](https://github.com/JoasASantos/artex-arsenal-kit) — skills ofensivas, adaptadores C2 e ferramentas.
+- [NeuroSploit](https://github.com/JoasASantos/NeuroSploit) — 533 definições de agentes ofensivos.
+- Documentação original em chinês: [README.zh.md](README.zh.md).
+- SDK dos agentes: [Autumn-27/norma](https://github.com/Autumn-27/norma).

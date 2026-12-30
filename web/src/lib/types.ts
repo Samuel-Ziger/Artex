@@ -50,6 +50,7 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  completion_mode?: "automatic" | "manual"; // Samuel's manual completion gate: "manual" keeps the task open until an operator finishes it
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -392,6 +393,44 @@ export interface FactObservationScope {
   actor?: string;
   status_code?: number;
   untested_dimensions?: string[];
+}
+
+export interface VersionObservation {
+  id: number;
+  task_id: number;
+  asset_id: number;
+  product: string;
+  upstream_version: string;
+  distribution: string;
+  distribution_version: string;
+  package_name: string;
+  package_revision: string;
+  method: string;
+  evidence: string;
+  confidence: Record<string, "observed" | "inferred" | "unknown">;
+  observed_at: string;
+}
+
+export interface CVECandidate {
+  id: number;
+  observation_id: number;
+  cve_id: string;
+  applicability: "possible" | "uncertain" | "not_applicable";
+  affected_versions: string;
+  fixed_versions: string;
+  conditions: string;
+  conditions_to_check: string[];
+  sources: { kind: string; url: string }[];
+  public_poc_url: string;
+  kev: boolean;
+  rationale: string;
+  checked_at: string;
+  verification_intent_id?: number;
+}
+
+export interface VersionIntelligence {
+  observations: VersionObservation[];
+  candidates: CVECandidate[];
 }
 
 // ---- Workspace file manager (workDir) ----
@@ -1327,7 +1366,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-plan" | "codex-cli" | "claude-cli" | "openrouter" | "deepseek";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1471,6 +1510,8 @@ export interface AgentDetail {
   visibility: { mcp: number[]; skill: string[] };
   // Bindable LLM profile candidates (for the "default model" dropdown); the current binding is agent.llm_profile_id
   llm_profiles?: { id: number; name: string; model: string; is_default: boolean }[];
+  // Samuel's LLM fallback/parallel routing for this agent (used by the agent editor's reserve + parallel selectors).
+  llm_routes?: { fallback_profile_ids: number[]; parallel_profile_id?: number | null };
   wrapup_prompt?: string; // saved wrap-up prompt (empty = built-in default)
   wrapup_default?: string; // built-in default wrap-up prompt (placeholder / restore default)
   wrapup_max_turns?: number; // saved wrap-up turn count (0 = built-in default)
@@ -1481,6 +1522,19 @@ export interface AgentDetail {
   task_timeout_wrapup_default?: string;
   task_timeout_wrapup_max_turns?: number;
   task_timeout_wrapup_max_turns_default?: number;
+}
+
+export interface TaskSpecialistDispatch {
+  dispatch_id: number;
+  agent_key: string;
+  intent_id: number;
+  status: "pending" | "running" | "completed" | "failed";
+  attempts: number;
+  tool_calls: number;
+  max_requests: number;
+  error?: string;
+  result_node_id?: number;
+  conversation_id?: number;
 }
 
 // ---- MCP ----
@@ -1599,6 +1653,7 @@ export type AssetInterceptKind =
   | "exact_url"
   | "domain_suffix"
   | "fuzzy_domain"
+  | "domain_suffix"
   | "fuzzy_ip"
   | "fuzzy_url"
   | "cidr";

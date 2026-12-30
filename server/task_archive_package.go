@@ -778,7 +778,7 @@ func writeTaskArchivePackageWithBudget(path, payloadDir string, snapshot *pgdb.T
 			// The archive format supports only regular files and directories end to end (the
 			// unpacker errors out on other types), so symlinks cannot be restored. Skip rather
 			// than fail the whole package: the link target is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the target file itself is still walked and archived separately.
-			log.Printf("[task-archive] skipping symlink (unsupported by the archive, other files unaffected): %s", current)
+			log.Printf("[task-archive] ignorando link simbólico (arquivamento não suportado, não afeta outros arquivos): %s", current)
 			return nil
 		}
 		if !entry.IsDir() && !info.Mode().IsRegular() {

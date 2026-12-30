@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -40,7 +41,7 @@ type Member struct {
 const RankActive = int(^uint(0)>>1) - 1
 
 // ErrExhausted is returned when every member of the chain failed.
-var ErrExhausted = errors.New("LLM failover: all profiles unavailable")
+var ErrExhausted = errors.New("cadeia de reserva de LLM esgotada: nenhuma configuração disponível")
 
 // Pool is an llm.Provider that fails over across an ordered chain of members.
 // It is safe for concurrent use: members are immutable after construction and
@@ -284,6 +285,35 @@ func tryNext(ctx context.Context, last, err error) bool {
 	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
 }
 
+// IsClaudeUsageLimitMessage recognizes exhausted Claude Code plan/credit limits.
+// Keep this narrower than a generic rate limit: short throttling should not
+// disable an otherwise usable profile.
+var claudePlanLimitRe = regexp.MustCompile(`you(?:'ve| have) hit your (?:\d+[- ]hours?|session|weekly|daily|opus|sonnet|monthly spend|individual usage) limit\b`)
+
+func IsClaudeUsageLimitMessage(message string) bool {
+	message = strings.ToLower(strings.ReplaceAll(message, "’", "'"))
+	if claudePlanLimitRe.MatchString(message) {
+		return true
+	}
+	for _, marker := range []string{
+		"spend limit reached", "out of usage credits", "credit balance too low",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCodexSessionExpiredMessage identifies a CLI login that cannot refresh its
+// access token. Another provider can serve this turn while the user signs in.
+func IsCodexSessionExpiredMessage(message string) bool {
+	message = strings.ToLower(message)
+	return strings.Contains(message, "access token could not be refreshed") &&
+		strings.Contains(message, "refresh token") &&
+		(strings.Contains(message, "revoked") || strings.Contains(message, "expired"))
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -313,9 +343,23 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if llmpolicy.IsThinkingCompatibilityRetried(err) {
 		return false
 	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{"safeguard", "safety", "content_filter", "content policy", "policy violation", "refusal", "invalid prompt", "recusa", "política de segurança"} {
+		if strings.Contains(msg, marker) {
+			return false
+		}
+	}
 	switch code := statusOf(err); {
 	case code == 0:
-		return true // no status → transport-level failure (reset / DNS / timeout)
+		if IsClaudeUsageLimitMessage(msg) || IsCodexSessionExpiredMessage(msg) {
+			return true
+		}
+		for _, marker := range []string{"connection", "dial tcp", "dial udp", "dns", "network", "timeout", "timed out", "temporary", "tls", "eof", "decode response", "broken pipe", "server closed", "overloaded_error"} {
+			if strings.Contains(msg, marker) {
+				return true
+			}
+		}
+		return false
 	case code == 400:
 		// A provider content/safety refusal (e.g. OpenAI cyber_policy) is NOT
 		// "identical everywhere": a non-refusing fallback model may well accept
@@ -361,13 +405,19 @@ func isContentPolicyRefusal(err error) bool {
 	return false
 }
 
+// EligibleForFailover exposes the same conservative classification to the
+// specialist scheduler. Callers must still check that no tools ran before retry.
+func EligibleForFailover(ctx context.Context, err error) bool { return shouldFailover(ctx, err) }
+
 // isHardFailure reports whether the failure is deterministic (the profile will
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
 	// Gateways sometimes report exhausted credit/quota as HTTP 400 rather than
 	// 402; it is still a deterministic failure that opens the breaker at once.
-	if llmpolicy.IsQuotaExhaustedMessage(err.Error()) {
+	// A Claude plan/credit limit or an expired Codex CLI session is likewise
+	// deterministic until a human acts, so treat those as hard failures too.
+	if llmpolicy.IsQuotaExhaustedMessage(err.Error()) || IsClaudeUsageLimitMessage(err.Error()) || IsCodexSessionExpiredMessage(err.Error()) {
 		return true
 	}
 	switch statusOf(err) {

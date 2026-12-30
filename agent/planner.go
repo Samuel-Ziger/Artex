@@ -761,8 +761,8 @@ func plannerSystem(goal, dataDir, workDir string) string {
 }
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
-	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
+	body := renderSystem("planner", plannerDefaultTmplPt, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + plannerSpecialistDirective + offensiveEvidenceDirective + artifactSpec(workDir) + noiseProfileBlock() + langDirective(resolveOutputLang())
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -852,6 +852,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetProxy(p.proxyAddr, p.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
+	continuousGoal := hasOperatorManagedGoal(ts)
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
 	if origin, _ := ts.OriginFactID(); origin > 0 {
@@ -912,6 +913,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	sysBody += plannerSearchNotice(sysBody, tools)
+	if continuousGoal {
+		sysBody += "\n\nEsta tarefa tem uma meta de exploração contínua controlada pelo operador. Não use prove_goal para essa meta: ela permanece aberta até o operador usar Concluir tarefa. Prossiga por direções novas e autorizadas, priorizando validação reproduzível de falhas distintas. Um relatório parcial, uma rodada sem achados ou um resultado negativo não encerram a pesquisa. Não repita uma direção já coberta; se não houver direção nova segura e específica agora, aguarde evidência ou orientação nova."
+	}
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
@@ -995,12 +999,20 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 			lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. Dispatch useful non-duplicate authorized work or call report_planning_wait with real prerequisites; prove_goal is reserved for goals actually met:"
 		}
 	}
+	if continuousGoal && len(triggers) == 0 {
+		if active, err := ts.HasActiveIntent(); err == nil && !active {
+			lead = "Rodada de revisão da exploração contínua: não há intenções em execução. Examine fatos, lacunas de cobertura e direções ainda não testadas. Crie intenções novas, específicas e autorizadas quando houver base concreta; se as direções conhecidas estiverem esgotadas, aguarde nova evidência sem repetir testes."
+		}
+	}
 	input := plannerRoundInputWithClock(appendCompactPlannerLead(lead, compactView), situational, renderPlannerTodos(opts.Todos.List(), env), goal, constraints, tc)
 	// MaxDuration now interrupts an in-flight tool at the wall-clock deadline and
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
 	// pause / kill / shutdown.
 	input += "\n\n" + planningRoundContract
+	if continuousGoal {
+		input += "\n\nMeta contínua: encontre e valide novas falhas distintas dentro do escopo. Use add_intent para direções concretas ainda não cobertas. Não chame prove_goal para a meta controlada pelo operador. Se não houver uma direção nova segura agora, encerre apenas esta rodada sem criar intenção duplicada."
+	}
 	var toolErrors []string
 	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {

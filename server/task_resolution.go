@@ -29,8 +29,10 @@ func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMR
 		Model:     p.Model,
 		Source:    source,
 	}
-	// Ollama profiles are keyless by design; the other formats need a key.
-	if p.APIKey == "" && p.Format != "ollama" {
+	// Ollama profiles are keyless by design, and the CLI-auth formats
+	// (chatgpt-plan, codex-cli, claude-cli) authenticate without an API key;
+	// the other formats need a key.
+	if p.APIKey == "" && p.Format != "ollama" && p.Format != "chatgpt-plan" && p.Format != "codex-cli" && p.Format != "claude-cli" {
 		result.Reason = "LLM profile has no API Key set"
 		return result
 	}

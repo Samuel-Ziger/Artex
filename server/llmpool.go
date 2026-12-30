@@ -44,7 +44,7 @@ func newLLMHealthRegistry(ctx context.Context, pg *db.DB) (*llmpool.Registry, *h
 				st.OpenUntil = *h.OpenUntil
 			}
 			reg.Restore(h.ProfileID, st)
-			slog.Info("[llmpool] restored circuit-breaker state", "profile_id", h.ProfileID, "cooling_until", st.OpenUntil.Format(time.RFC3339))
+			slog.Info("[llmpool] estado de disjuntor restaurado", "profile_id", h.ProfileID, "cooling_until", st.OpenUntil.Format(time.RFC3339))
 		}
 	}
 	return reg, syncer
@@ -299,7 +299,7 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 	}
 	profs, err := s.m.pg.PoolProfiles()
 	if err != nil {
-		slog.Error("[llmpool] failed to read pool chain", "err", err)
+		slog.Error("[llmpool] falha ao ler cadeia de rotação", "err", err)
 		return nil
 	}
 	var head *db.LLMProfile
@@ -381,7 +381,7 @@ func (s *Server) poolForActive(active *db.LLMProfile, prov llm.Provider, cfg age
 	for _, m := range pool.Members() {
 		names = append(names, m.Name+"/"+m.Model)
 	}
-	slog.Info("[llmpool] LLM pooling enabled", "count", len(names), "chain", names)
+	slog.Info("[llmpool] rotação de LLM habilitada", "count", len(names), "chain", names)
 	return pool
 }
 
@@ -397,6 +397,37 @@ func (s *Server) poolForBinding(id int64, prov llm.Provider, cfg agent.Config) l
 		return pool
 	}
 	return prov
+}
+
+func (s *Server) providerForAgentRoute(agentKey string, headID int64, prov llm.Provider, cfg agent.Config) llm.Provider {
+	if s.m == nil || s.m.pg == nil {
+		return prov
+	}
+	routes, err := s.m.pg.GetAgentLLMRoutes(agentKey)
+	if err != nil || len(routes.FallbackIDs) == 0 {
+		return s.poolForBinding(headID, prov, cfg)
+	}
+	head, err := s.m.pg.ProfileByID(headID)
+	if err != nil || head == nil {
+		return prov
+	}
+	members := []*llmpool.Member{{ID: headID, Name: head.Name, Model: head.Model, Format: head.Format, Rank: llmpool.RankActive, WindowTokens: cfg.CompactionWindow(), Prov: prov}}
+	for i, id := range routes.FallbackIDs {
+		if id == headID {
+			continue
+		}
+		p, err := s.m.pg.ProfileByID(id)
+		if err != nil || p == nil {
+			continue
+		}
+		if member := s.poolMember(p, llmpool.RankActive-1-i); member != nil {
+			members = append(members, member)
+		}
+	}
+	if len(members) < 2 {
+		return prov
+	}
+	return llmpool.New(members, s.llmHealth)
 }
 
 // LLMPoolMemberStatus is one chain entry as shown in the UI.

@@ -12,7 +12,7 @@ services:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
       # Password (SCRAM) for every TCP connection from another container, artex's
       # included; the server's isolation self-test checks that the agent cannot
@@ -43,15 +43,38 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
+  hexstrike:
+    build:
+      context: .
+      dockerfile: hexstrike/Dockerfile
+    image: artex-hexstrike:local
+    networks:
+      - ferramentas
+    restart: unless-stopped
+
+  rag:
+    build:
+      context: .
+      dockerfile: rag/Dockerfile
+      args:
+        ARTEX_UID: ${ARTEX_UID:-1000}
+    image: artex-rag:local
+    volumes:
+      - "${ARTEX_RAG_PATH:-/home/client01/Área de trabalho/Explorações/_rag}:/opt/rag:ro"
+    networks:
+      - pesquisa
+    restart: unless-stopped
+
   artex:
-    # Built from this checkout. The previous reference was a third-party
-    # namespace whose repository is gone: whoever controls that name could
-    # publish the tag this file would pull.
+    # Imagem compilada a partir do codigo local (inclui o binario dist/amd64/artex).
+    # Nao usamos mais a imagem publicada num namespace de terceiros, que deixou de
+    # existir: quem controlasse aquele nome poderia publicar a tag que este arquivo puxaria.
     build:
       context: .
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
         ARTEX_REVISION: ${ARTEX_REVISION:-}
+        ARTEX_UID: ${ARTEX_UID:-1000}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     image: artex:local
@@ -64,6 +87,10 @@ services:
         condition: service_healthy
       artex-runner:
         condition: service_healthy
+      hexstrike:
+        condition: service_healthy
+      rag:
+        condition: service_healthy
     networks:
       - default
       - runner-net
@@ -72,6 +99,8 @@ services:
       # The panel stays off egress-net, where every task proxy and any
       # container an operator attaches would reach :8787 and :8788.
       - capture-net
+      - ferramentas
+      - pesquisa
     environment:
       # Parts, not a pasted URL. PostgresDSN percent-encodes the password, so a
       # value with / ? % @ : or a space still connects. ARTEX_PG_DSN, when set,
@@ -84,6 +113,7 @@ services:
       ARTEX_PG_SSLMODE: disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
       ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
       ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
@@ -210,19 +240,39 @@ services:
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      # Credenciais OAuth rotativas do login com ChatGPT, em volume persistente privado.
+      ARTEX_CHATGPT_AUTH_FILE: /app/secrets/chatgpt-plan-auth.json
+      ARTEX_CHATGPT_REDIRECT_URI: ${ARTEX_CHATGPT_REDIRECT_URI:-}
+      # Se vazio, o token de configuracao aparece em docker compose logs artex.
+      # ARTEX_ADMIN_PASSWORD configura a senha inicial sem a tela /setup.
+      ARTEX_SETUP_TOKEN: ${ARTEX_SETUP_TOKEN:-}
+      ARTEX_ADMIN_PASSWORD: ${ARTEX_ADMIN_PASSWORD:-}
+      # Lista de origens permitidas para o navegador, separadas por virgula.
+      ARTEX_CORS_ORIGINS: ${ARTEX_CORS_ORIGINS:-}
+      ARTEX_LANG: pt
+      ARTEX_HEXSTRIKE_URL: http://hexstrike:8888
+      ARTEX_RAG_MCP_URL: http://rag:8890/mcp
     ports:
+      # A interface fica disponivel somente no computador local por padrao.
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     volumes:
-      # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
-      # so it is easy to inspect/back up on the host and survives container rebuilds.
+      # Runtime data directory (traffic index, task files, transcripts). Bound to data/
+      # in the project root so it is easy to inspect/back up and survives rebuilds.
       - ./data:/app/data
-      # JWT signing key and secret key (jwt.key, secret.key), kept out of data/, which the file manager browses.
+      # JWT signing key and secret key (jwt.key, secret.key), kept out of data/.
       # Persisting it keeps users signed in across container rebuilds.
       - ./keys:/app/keys
-      # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
-      # skill changes require no image rebuild — the container reads the host copy.
+      # skills/ from the project root overrides the image copy; edits need no rebuild.
       - ./skills:/app/skills
+      # Credenciais OAuth/segredos persistentes (ARTEX_CHATGPT_AUTH_FILE aponta aqui).
+      - ./.secrets:/app/secrets
+      # O usuario autentica os CLIs no host; o conteiner usa suas proprias sessoes.
+      - ${HOME}/.codex:/home/client01/.codex
+      - ${HOME}/.claude:/home/client01/.claude
+      - ${HOME}/.claude.json:/home/client01/.claude.json
+      - ${HOME}/.mind/mind-mcp.mjs:/home/client01/.mind/mind-mcp.mjs:ro
+      - /etc/machine-id:/etc/machine-id:ro
     logging: *default-logging
     restart: unless-stopped
 
@@ -335,6 +385,9 @@ networks:
   capture-net:
     name: ${ARTEX_CAPTURE_NET:-capture-net}
     driver: bridge
+    internal: true
+  ferramentas:
+  pesquisa:
     internal: true
 
 volumes:

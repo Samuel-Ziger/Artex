@@ -120,6 +120,10 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   } = state.form;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
+  // Samuel's LLM fallback/parallel routing lives in local state beside the reducer, which does not manage llm_routes.
+  const [fallbackOne, setFallbackOne] = React.useState("");
+  const [fallbackTwo, setFallbackTwo] = React.useState("");
+  const [parallelProfileId, setParallelProfileId] = React.useState("");
 
   const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
@@ -138,6 +142,15 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const formWrite = useMutation({ mutationKey: formKey, mutationFn: (run: () => Promise<void>) => run() });
   const writing = useIsMutating({ mutationKey: formKey, exact: true }) > 0;
   const canWrite = agentFresh && !writing && !agentQuery.isFetching;
+  // Load Samuel's fallback/parallel routing from the agent's saved llm_routes, gated like the reducer's
+  // agentLoaded below so it syncs on fresh data without clobbering edits mid-write.
+  React.useEffect(() => {
+    if (!canWrite || !agentQuery.data) return;
+    const routes = agentQuery.data.llm_routes;
+    setFallbackOne(routes?.fallback_profile_ids?.[0] != null ? String(routes.fallback_profile_ids[0]) : "");
+    setFallbackTwo(routes?.fallback_profile_ids?.[1] != null ? String(routes.fallback_profile_ids[1]) : "");
+    setParallelProfileId(routes?.parallel_profile_id != null ? String(routes.parallel_profile_id) : "");
+  }, [canWrite, agentQuery.data, agentQuery.dataUpdatedAt]);
   React.useEffect(() => {
     if (canWrite && agentQuery.data && agentQuery.dataUpdatedAt)
       dispatch({ type: "agentLoaded", detail: agentQuery.data });
@@ -225,9 +238,12 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   async function saveConfig() {
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
-      const patch: Parameters<typeof api.saveAgentConfig>[1] = {
-        llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
-      };
+      const patch: Parameters<typeof api.saveAgentConfig>[1] = {};
+      if (showLLM) {
+        patch.llm_profile_id = llmProfileId === "" ? null : Number(llmProfileId);
+        patch.fallback_profile_ids = [fallbackOne, fallbackTwo].filter(Boolean).map(Number);
+        patch.parallel_profile_id = parallelProfileId ? Number(parallelProfileId) : null;
+      }
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
         patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
@@ -399,6 +415,33 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                       )}
                     </span>
                   </div>
+                  <div className="flex flex-wrap gap-3 pt-2">
+                    {([fallbackOne, fallbackTwo] as const).map((value, index) => (
+                      <div className="grid gap-1" key={index}>
+                        <Label className="text-xs">{`Reserva ${index + 1}`}</Label>
+                        <Select value={value || "__none__"} onValueChange={(v) => (index === 0 ? setFallbackOne : setFallbackTwo)(v === "__none__" ? "" : v)}>
+                          <SelectTrigger className="h-8 w-56"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">Nenhuma</SelectItem>
+                            {llmProfiles.filter((p) => String(p.id) !== llmProfileId).map((p) => <SelectItem key={p.id} value={String(p.id)}>{p.name} ({p.model})</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ))}
+                    {detail?.agent?.role === "assistant" && (
+                      <div className="grid gap-1">
+                        <Label className="text-xs">Segunda LLM em paralelo</Label>
+                        <Select value={parallelProfileId || "__none__"} onValueChange={(v) => setParallelProfileId(v === "__none__" ? "" : v)}>
+                          <SelectTrigger className="h-8 w-64"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">Desligada</SelectItem>
+                            {llmProfiles.filter((p) => String(p.id) !== llmProfileId).map((p) => <SelectItem key={p.id} value={String(p.id)}>{p.name} ({p.model})</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">As reservas são usadas em ordem em falhas técnicas ou de cota. No modo paralelo, ambas podem usar ferramentas em sessões separadas; os resultados são comparados ao final. Use objetos de teste distintos.</p>
                 </div>
               )}
               <div className="flex flex-wrap items-end gap-3">

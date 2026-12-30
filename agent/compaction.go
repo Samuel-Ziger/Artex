@@ -891,7 +891,7 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 	}
 	body := strings.TrimSpace(msg.Text())
 	if body == "" {
-		return "", fmt.Errorf("empty body from model")
+		return "", fmt.Errorf("o modelo retornou um resumo vazio")
 	}
 	return body, nil
 }
@@ -901,19 +901,15 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 const compressionSystem = compressionSystemPrompt + untrustedDataRules + compactorDataRule
 
 // compressionSystemPrompt is the §4 body prompt.
-const compressionSystemPrompt = `You are compressing a group of [interconnected] exploration nodes into one consolidated conclusion (body), so the planner can quickly grasp "what this area has already established".
+const compressionSystemPrompt = `Resuma um grupo de nós relacionados da exploração para que o planejador entenda rapidamente o que foi descoberto.
 
-The input is a connected sub-graph:
-- Nodes: each line is the summary (one sentence) of an intent or a fact, with id, kind (intent/fact), state, and confidence (if any).
-- Relations: lineage edges between nodes (A derived from B / A yields B), explaining how they chain together.
-- If nodes share no direct lineage edge but belong to the same upstream intent (given separately as "common parent #p"), consolidate them as "what this intent (#p) explored" — common parents are only context anchors, not members to compress.
+A entrada contém nós de intenções ou fatos com id, tipo, estado e confiança quando disponível. As relações mostram como um nó deriva de outro. Uma origem comum serve apenas como contexto e não deve ser resumida como membro.
 
-Write the body accordingly:
-1. Synthesize, don't enumerate: follow the relations to chain the causality (which fact spawned which intent, which intent produced which conclusion), telling "what this area of exploration concluded" — do not copy each summary verbatim.
-2. Preserve distinctions: state differing conclusions separately; don't blend them into one vague sentence.
-3. Preserve evidence strength: mark conclusions carrying confidence as observed / inferred; for inferred negative/doubtful conclusions, point out they are only inferences and can be rechecked — don't write them as settled facts.
-4. Include ids: annotate each conclusion with its source node ids (e.g. "…(#12,#28)"), so the planner can restore the original nodes by id.
-5. State positively, write only what the input contains: no speculation, no judgments absent from the input.
-6. Length adapts to content: short when there are few conclusions, long enough when there are many distinct ones — but overall significantly shorter than the sum of all input summaries.
+Escreva um resumo em português do Brasil:
+1. Relacione causas e resultados sem copiar cada descrição separadamente.
+2. Preserve conclusões diferentes e a força das evidências. Marque inferências como inferidas e observações como observadas; uma inferência negativa ou incerta exige ressalva.
+3. Cite os ids de origem após cada conclusão, por exemplo (#12, #28).
+4. Use apenas as informações fornecidas e não acrescente hipóteses.
+5. Seja mais breve que a soma das descrições de entrada, sem omitir conclusões distintas.
 
-Output only the body text itself.`
+Retorne apenas o texto do resumo.`

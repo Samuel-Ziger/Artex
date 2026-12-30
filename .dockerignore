@@ -49,3 +49,8 @@ benchmark-results
 .claude
 .playwright-mcp
 .playwright-cli
+# Artex (Samuel): Python runtime artifacts e log do hexstrike
+**/.venv
+**/__pycache__
+**/*.pyc
+hexstrike/hexstrike.log

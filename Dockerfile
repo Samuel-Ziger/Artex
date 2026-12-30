@@ -305,6 +305,7 @@ ARG PLAYWRIGHT_VERSION=1.65.1
 # binary npm links for @playwright/mcp instead: it is the copy MCP actually
 # loads, and it installs the Chromium revision that copy expects.
 RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
+      "@openai/codex@0.180.0" "@anthropic-ai/claude-code@2.1.341" \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
@@ -314,27 +315,34 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 WORKDIR /app
-# A passwd and group entry for the agent executor (the default -exec-uid and
-# -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
-# programs that look their own user up refuse to start without an entry: ssh
-# exits with "No user exists for uid 10001". The home is the executor home the
-# server prepares under the data directory. A custom -exec-uid needs its own entry.
+# Executor (modo degradado ARTEX_SANDBOX=off): passwd/group do executor uid 10001
+# (o -exec-uid/-exec-gid padrao). Programas que buscam o proprio usuario recusam
+# iniciar sem a entrada (ssh: "No user exists for uid 10001"). O home e o do
+# executor que o servidor prepara sob o diretorio de dados.
 RUN groupadd --gid 10001 artex-exec \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
        --shell /usr/sbin/nologin artex-exec
+# Artex (Samuel): o conteiner roda como client01 (USER client01 no fim) e precisa
+# das dependencias Python dos MCPs embarcados (browser/hexstrike).
+ARG ARTEX_UID=1000
+RUN pip install --no-cache-dir --break-system-packages 'mcp>=1.0,<2' 'requests>=2.31,<3' \
+    && useradd -m -u "${ARTEX_UID}" client01
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
+# Artex (Samuel): MCP servers do browser e do hexstrike embarcados na imagem.
+COPY browser/ /app/browser/
+COPY hexstrike/ /app/hexstrike/
 RUN chmod 0711 /app \
-    && chmod +x /app/artex /app/start.sh \
+    && chmod +x /app/artex /app/start.sh /app/browser/run_mcp.sh /app/hexstrike/run_mcp.sh \
     && mkdir -p -m 0700 /app/keys \
-    && chmod 0711 /root
+    && chmod 0711 /root \
+    && chown -R client01:client01 /app
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
-# agent process runs as the executor and must not regain root through one, even
-# when the container runs without docker-compose.yml's no-new-privileges.
+# agent process must not regain root through one, even without no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
@@ -347,5 +355,7 @@ LABEL org.opencontainers.image.title="ARTEX" \
 # persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)
 VOLUME ["/app/data", "/app/keys"]
 EXPOSE 8787 8788
+USER client01
+ENV HOME=/home/client01
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]

@@ -1157,7 +1157,7 @@ function ProfileSheet({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {EFFORT_LEVELS.map((o) => (
+                  {EFFORT_LEVELS.filter((o) => format !== "claude-cli" || o.value !== "ultra").map((o) => (
                     <SelectItem key={o.value} value={o.value}>
                       {o.label}
                     </SelectItem>

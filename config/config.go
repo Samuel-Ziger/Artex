@@ -31,6 +31,7 @@ type Database struct {
 
 // Config is the on-disk config file shape.
 type Config struct {
+	Language string `json:"language"`
 	Database       Database       `json:"database"`
 	SkillDir       string         `json:"skill_dir"`
 	TaskUserAgents TaskUserAgents `json:"task_user_agents,omitempty"`

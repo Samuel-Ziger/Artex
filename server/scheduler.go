@@ -25,9 +25,10 @@ import (
 // for an event from just before activation that a cycle had not consumed yet.
 // Triggers only attach to CUSTOM agents.
 type Scheduler struct {
-	s    *Server
-	pg   *db.DB
-	tick time.Duration
+	s                *Server
+	pg               *db.DB
+	tick             time.Duration
+	lastVersionRecon map[int64]time.Time
 }
 
 const (
@@ -39,7 +40,7 @@ const (
 )
 
 func newScheduler(s *Server) *Scheduler {
-	return &Scheduler{s: s, pg: s.m.pg, tick: 5 * time.Second}
+	return &Scheduler{s: s, pg: s.m.pg, tick: 5 * time.Second, lastVersionRecon: map[int64]time.Time{}}
 }
 
 // Run loops until ctx is done, ticking the scheduler. Started once from server New.
@@ -118,6 +119,7 @@ func (sc *Scheduler) init() {
 }
 
 func (sc *Scheduler) step() {
+	sc.fireVersionRecon()
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
 		return
@@ -151,6 +153,32 @@ func activatedTriggers(want []*db.AgentTrigger, e db.TaskEvent, at func(*db.Agen
 		}
 	}
 	return out
+}
+
+// fireVersionRecon only launches an agent when an active task has a service or
+// application that has not been checked recently. Paused tasks are excluded by
+// the database query; the per-task throttle prevents duplicate conversations
+// while the first one is still working.
+func (sc *Scheduler) fireVersionRecon() {
+	agentRow, err := sc.pg.GetAgentByKey("recon_versoes")
+	if err != nil || agentRow == nil || !agentRow.Enabled {
+		return
+	}
+	tasks, err := sc.pg.PendingVersionReconTasks(10)
+	if err != nil {
+		log.Printf("[version-intel] falha ao buscar serviços pendentes: %v", err)
+		return
+	}
+	now := time.Now()
+	for _, task := range tasks {
+		if now.Sub(sc.lastVersionRecon[task.ID]) < 2*time.Minute {
+			continue
+		}
+		sc.lastVersionRecon[task.ID] = now
+		sc.s.StartTriggeredRun("recon_versoes", fmt.Sprintf("Versões · tarefa #%d", task.ID),
+			fmt.Sprintf("Há serviços ou aplicações novos na tarefa #%d. Use list_version_targets(task_id=\"%d\", limit=5) e registre cada observação ou a ausência de identificação, sem sair do escopo.", task.ID, task.ID),
+			task.ID, true, task.Description, task.Goal)
+	}
 }
 
 // fireIntervals fires triggers whose interval has elapsed since last_fire.

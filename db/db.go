@@ -685,36 +685,45 @@ func intp(v int) *int { return &v }
 // later toggles); interactiveShell here is only for new agents that need
 // "on by default at row creation".
 var builtinAgents = []builtinAgent{
-	{"goals", "Goal Decomposer", "goals", "Breaks a penetration testing task's goal into several independent, verifiable sub-goals.", []promptVar{
-		{"EngagementDescription", "Task description (test target/background)", "Test the example.com site", "exploration"},
-		// Now is a global runtime variable (see server.globalPromptVars) and is no
-		// longer defined in each agent's catalog, otherwise withGlobalVars would
-		// collide with the global entry when appending.
+	{"goals", "Decomposição de objetivos", "goals", "Divide o objetivo do teste em resultados independentes e verificáveis.", []promptVar{
+		{"EngagementDescription", "Descrição da tarefa (alvo e contexto)", "Testar o site example.com", "exploration"},
+		// Now 是全局 runtime 变量(见 server.globalPromptVars),不再在各 agent 目录里
+		// 重复定义,否则 withGlobalVars 追加时会与全局项撞名。
 	}, false, nil},
-	{"planner", "Planner", "planner", "Reads the posture, judges goals, and only adds exploration intents when there is a genuinely uncovered new direction (one planning loop per task).", []promptVar{
-		{"Goal", "Overall task goal", "Gain admin access to example.com", "exploration"},
-		{"AssetSummary", "Asset count/type distribution summary (optional)", "domain:3 ip:5 site:2", "distilled"},
+	{"planner", "Planejamento", "planner", "Analisa o estado da tarefa e cria intenções apenas para direções ainda não cobertas.", []promptVar{
+		{"Goal", "Objetivo geral da tarefa", "Verificar o acesso administrativo de example.com", "exploration"},
+		{"AssetSummary", "Resumo dos ativos por tipo (opcional)", "domain:3 ip:5 site:2", "distilled"},
 	}, false, nil},
-	{"mainagent", "Main", "main", "Human-machine interface: observes progress and turns human intent into hints or high-priority intents.", []promptVar{
-		{"Goal", "Current task goal", "Gain admin access to example.com", "exploration"},
-		{"AssetSummary", "Initial posture summary (optional)", "domain:3 ip:5", "distilled"},
-		{"FindingsSummary", "Confirmed vulnerability summary (optional)", "high:1 medium:2", "distilled"},
+	{"mainagent", "Principal", "main", "Acompanha o progresso e transforma pedidos da pessoa operadora em ações na tarefa.", []promptVar{
+		{"Goal", "Objetivo atual da tarefa", "Verificar o acesso administrativo de example.com", "exploration"},
+		{"AssetSummary", "Resumo inicial dos ativos (opcional)", "domain:3 ip:5", "distilled"},
+		{"FindingsSummary", "Resumo das vulnerabilidades confirmadas (opcional)", "high:1 medium:2", "distilled"},
 	}, false, nil},
-	{"worker", "Worker", "worker", "Picks up one intent and executes it, writes discovered facts/vulnerabilities back to the knowledge graph, then stops.", []promptVar{
-		{"ProxyAddr", "Recorded proxy address (drives the if/else dual wording)", "127.0.0.1:8080", "runtime"},
-		{"WorkerName", "Worker self-identifier (optional)", "worker-1", "runtime"},
+	{"worker", "Execução", "worker", "Executa uma intenção e registra fatos ou vulnerabilidades confirmadas no grafo.", []promptVar{
+		{"ProxyAddr", "Endereço do proxy de captura", "127.0.0.1:8080", "runtime"},
+		{"WorkerName", "Identificador do worker (opcional)", "worker-1", "runtime"},
 	}, false, nil},
-	// Auto: built-in "platform operations" agent. Does not join the pentest
-	// orchestration loop; driven from the chat page, operates the platform with tools.
-	{"auto", "Auto", "assistant", "Platform operations assistant: manages tasks (create/view/pause/hint) and assets with tools, and can create/modify skills, custom tools, and MCP.", nil, false, nil},
-	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
-	// full pentest chain alone from recon to wrap-up, planning, executing and
-	// verifying by itself. Interactive shell is on by default.
-	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
+	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
+	{"auto", "Automático", "assistant", "Assistente de operações da plataforma: gerencia tarefas, ativos, skills, ferramentas e MCPs.", nil, false, nil},
+	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
+	{"pentest", "Teste de invasão", "assistant", "Agente independente que planeja, executa, verifica e conclui um teste de segurança autorizado.", nil, true, intp(0)},
+	{"pesquisa_interna", "Pesquisa Interna", "assistant", "Consulta o RAG interno e devolve somente o que encontrou, com as fontes.", nil, false, nil},
+	{"steroids", "Steroids", "assistant", "Escolhe e executa ferramentas do HexStrike dentro do escopo autorizado e devolve o resultado real.", nil, false, nil},
+	{"js_apis", "JS e APIs", "assistant", "Mapeia aplicações JavaScript e APIs com api-recon e verifica fluxos, controles e vulnerabilidades com testes reproduzíveis.", nil, false, nil},
+	{"recon_versoes", "Reconhecimento de versões", "assistant", "Identifica produto, versão, distribuição e revisão do pacote com evidência e confiança por campo.", nil, false, nil},
+	{"inteligencia_cves", "Inteligência de CVEs", "assistant", "Correlaciona versões observadas com boletins e registra apenas CVEs candidatas e condições a verificar.", nil, false, nil},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
 func (d *DB) seedBuiltins() error {
+	for _, specialist := range TaskSpecialists {
+		if _, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled,run_seconds,trigger_merge_mode)
+VALUES($1,$2,$3,'assistant',true,true,1200,'none')
+ON CONFLICT(key) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description`,
+			specialist.Key, specialist.Name, specialist.Description); err != nil {
+			return fmt.Errorf("agent %s: %w", specialist.Key, err)
+		}
+	}
 	for _, a := range builtinAgents {
 		var agentID int64
 		err := d.QueryRow(`
@@ -735,6 +744,21 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 				return fmt.Errorf("agent %s var %s: %w", a.key, v.name, err)
 			}
 		}
+	}
+	if err := d.seedNewSpecialistLLMRoutes(); err != nil {
+		return fmt.Errorf("rotas LLM dos especialistas: %w", err)
+	}
+	if value, _, _ := d.GetSetting("business_context_web_search_v1"); value != "done" {
+		if _, err := d.Exec(`UPDATE agents SET web_search=true WHERE key='negocio_publico'`); err != nil {
+			return fmt.Errorf("habilitar fontes públicas para contexto empresarial: %w", err)
+		}
+		_ = d.SetSetting("business_context_web_search_v1", "done")
+	}
+	if v, _, _ := d.GetSetting("version_intel_web_search_v1"); v != "done" {
+		if _, err := d.Exec(`UPDATE agents SET web_search=true WHERE key IN ('recon_versoes','inteligencia_cves')`); err != nil {
+			return fmt.Errorf("ativar pesquisa dos agentes de versões e CVEs: %w", err)
+		}
+		_ = d.SetSetting("version_intel_web_search_v1", "done")
 	}
 	// Drop catalog entries for variables that were renamed, so the white-list no
 	// longer advertises a name templates can't resolve (EngagementTitle→Description).
@@ -778,6 +802,78 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedAimlapiMCP(); err != nil {
 		return err
+	}
+	if _, err := d.Exec(`
+INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
+VALUES ('hexstrike', 'stdio', './hexstrike/run_mcp.sh', '[]', '{}', true)
+ON CONFLICT (name) DO NOTHING`); err != nil {
+		return fmt.Errorf("registrar MCP HexStrike: %w", err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO agent_visibility(agent_id, resource_kind, resource_id, enabled)
+SELECT a.id, 'mcp', m.id, true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='steroids' AND m.name='hexstrike'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular HexStrike ao agente Steroids: %w", err)
+	}
+	ragURL := strings.TrimSpace(os.Getenv("ARTEX_RAG_MCP_URL"))
+	if ragURL != "" {
+		if _, err := d.Exec(`INSERT INTO mcp_servers(name,transport,url,args,env,enabled)
+VALUES ('rag-interno','http',$1,'[]','{}',true) ON CONFLICT (name) DO NOTHING`, ragURL); err != nil {
+			return fmt.Errorf("registrar MCP do RAG: %w", err)
+		}
+	} else {
+		_, pathErr := os.Stat("/home/client01/Área de trabalho/Explorações/_rag/mcp_server.py")
+		if _, err := d.Exec(`INSERT INTO mcp_servers(name,transport,command,args,env,enabled)
+VALUES ('rag-interno','stdio','./rag/run_mcp.sh','[]','{}',$1) ON CONFLICT (name) DO NOTHING`, pathErr == nil); err != nil {
+			return fmt.Errorf("registrar MCP do RAG: %w", err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='pesquisa_interna' AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG ao agente Pesquisa Interna: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key='js_apis' AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador ao agente JS e APIs: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('logica_negocio','diff_historico_js','owasp_a01','owasp_a02','owasp_a03','owasp_a04','owasp_a05','owasp_a07','owasp_a08','owasp_a10') AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador aos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('logica_negocio','diff_historico_js','owasp_a03') AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG aos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('upload_processamento','websocket_sse','webhooks_integracoes','cache_cdn',
+ 'concorrencia_idempotencia','dns_takeover','firebase_baas','cloud_iam','mobile_api',
+ 'ad_privilegios','supabase','oracle','dotnet','aws','redes','sqli','path_traversal',
+ 'rce','negocio_publico') AND m.name='browser'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular navegador aos novos especialistas: %w", err)
+	}
+	if _, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT a.id,'mcp',m.id,true FROM agents a CROSS JOIN mcp_servers m
+WHERE a.key IN ('negocio_publico','governanca','revisor_gravidade','logica_negocio',
+ 'supabase','firebase_baas','aws','cloud_iam') AND m.name='rag-interno'
+ON CONFLICT DO NOTHING`); err != nil {
+		return fmt.Errorf("vincular RAG aos novos especialistas: %w", err)
+	}
+	if v, _, _ := d.GetSetting("js_apis_browser_default_v1"); v != "done" {
+		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser'`); err != nil {
+			return fmt.Errorf("ativar navegador do agente JS e APIs: %w", err)
+		}
+		_ = d.SetSetting("js_apis_browser_default_v1", "done")
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
@@ -877,7 +973,7 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // android-surface / android-device already established. finding-evidence is
 // the one exception that reaches beyond those two — see its own comment below.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":       {"pentest", "worker"},
+	"api-recon":    {"auto", "pentest", "worker", "js_apis", "diff_historico_js"},
 	"android-surface": {"pentest", "worker"},
 	"android-device":  {"pentest", "worker"},
 	"greybox-source":  {"pentest", "worker"},
@@ -901,6 +997,7 @@ var builtinSkillVisibility = map[string][]string{
 	"patch-diff":              {"pentest", "worker"},
 	"rea":                     {"pentest", "worker"},
 	"third-party-code-review": {"pentest", "worker"},
+	"js-api-tests": {"js_apis", "logica_negocio", "owasp_a01", "owasp_a05", "owasp_a07"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

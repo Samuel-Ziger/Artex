@@ -274,9 +274,9 @@ type WriteCounts struct {
 // "explored but persisted nothing" signal (Total == 0).
 func (w WriteCounts) Total() int { return w.Facts + w.Assets + w.Findings }
 
-// String renders the per-kind breakdown for logs, e.g. "facts=1 assets=25 findings=0".
+// String renders the per-kind breakdown for logs, e.g. "fatos1 ativos25 vulnerabilidades0".
 func (w WriteCounts) String() string {
-	return fmt.Sprintf("facts=%d assets=%d findings=%d", w.Facts, w.Assets, w.Findings)
+	return fmt.Sprintf("fatos%d ativos%d vulnerabilidades%d", w.Facts, w.Assets, w.Findings)
 }
 
 // Writes reports what this run wrote back, split by node kind (so the engine can
@@ -1280,6 +1280,15 @@ func compactNode(n *db.Node) map[string]any {
 		}
 	}
 	addProofState(m, n, p)
+	// A specialist's fact records the result of an investigation. Its graph
+	// state is confirmed even when the hypothesis itself is only inferred or
+	// inconclusive, so preserve that distinction in compact views.
+	if status, ok := p["status"].(string); ok && status != "" {
+		m["status"] = status
+	}
+	if specialist, ok := p["specialist"].(string); ok && specialist != "" {
+		m["specialist"] = specialist
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -1521,6 +1530,7 @@ type intentItem struct {
 	Summary      string            `json:"summary"`
 	AssetIDs     []json.RawMessage `json:"asset_ids"`
 	ParentIDs    []json.RawMessage `json:"parent_ids"`
+	CandidateID  json.RawMessage   `json:"candidate_id"`
 	Priority     int               `json:"priority"`
 	HypothesisID json.RawMessage   `json:"hypothesis_id"`
 	NewEvidence  string            `json:"new_evidence"`
@@ -1574,6 +1584,20 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		priority = 5
 	}
 	anchors := pidList(it.AssetIDs)
+	candidateID := pid(it.CandidateID)
+	if candidateID > 0 {
+		assetID, err := t.ts.CVECandidateAsset(candidateID)
+		if err != nil {
+			return 0, err
+		}
+		found := false
+		for _, anchor := range anchors {
+			found = found || anchor == assetID
+		}
+		if !found {
+			anchors = append(anchors, assetID)
+		}
+	}
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
 	if t.as != nil && len(anchors) > 0 {
@@ -1599,6 +1623,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	payload := map[string]any{"summary": it.Summary}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
+	}
+	if candidateID > 0 {
+		payload["candidate_id"] = candidateID
 	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
@@ -1642,6 +1669,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 		}
 	}
+	if candidateID > 0 {
+		if err := t.ts.LinkCVECandidateIntent(candidateID, id); err != nil {
+			return id, err
+		}
+	}
 	return id, nil
 }
 
@@ -1660,6 +1692,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
 			"not_before":     str(addIntentNotBeforeDescription),
 			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
+			"candidate_id":   intp("ID de CVE candidata, quando esta intenção verificar suas condições; não indica vulnerabilidade confirmada"),
 			"priority":       intp("priority 0-10, default 5"),
 			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
 			"new_evidence":   str("required when reopening a closed hypothesis"),
@@ -1814,6 +1847,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			// verified evidence. The agent must not reopen it or relabel it met.
 			if goalNode.State == "abandoned" {
 				return actool.Errorf(fmt.Sprintf("prove_goal refused: goal %d was settled by an operator waiver; it cannot be marked met", goal)), nil
+			}
+			if isOperatorManagedGoal(goalNode) {
+				return actool.Errorf("Esta meta de exploração contínua é encerrada somente pelo operador em Concluir tarefa."), nil
 			}
 			// Task-local only: evidence from a linked/source task must never close this task's goal.
 			evidenceNode, err := t.ts.GetNode(ev)
@@ -2284,6 +2320,15 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
+		}
+		if t.taskID > 0 {
+			checkIntent := input.IntentID
+			if checkIntent <= 0 {
+				checkIntent = t.ownerNode
+			}
+			if err := t.ts.RequireIndependentSpecialistValidation(t.taskID, checkIntent); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 		}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {

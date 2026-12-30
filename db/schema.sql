@@ -371,7 +371,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-plan','codex-cli','claude-cli','openrouter','deepseek')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -436,7 +436,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway'));
+    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-plan','codex-cli','claude-cli','openrouter','deepseek'));
 
 -- Output cap and its field name; backfills old databases. Defaults 0 / '' = send no cap and keep the max_tokens field name;
 -- old configs behave exactly as before.
@@ -549,6 +549,8 @@ CREATE TABLE IF NOT EXISTS tasks (
                      REFERENCES explorations(id) ON DELETE RESTRICT,
     status         TEXT NOT NULL DEFAULT 'created'
                      CHECK (status IN ('created','running','paused','done','failed','timeout')),
+    completion_mode TEXT NOT NULL DEFAULT 'automatic'
+                     CHECK (completion_mode IN ('automatic','manual')),
     paused         BOOLEAN NOT NULL DEFAULT false,
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
@@ -593,6 +595,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false
 -- and open add_task_scope/list_untested_assets to the agent; false=all off (see task_scope.go).
 -- Existing tasks default to true to keep prior behavior; company associations (task_scope kind=company) are unaffected by this switch.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completion_mode TEXT NOT NULL DEFAULT 'automatic';
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
 -- task creation order. queue_mode distinguishes first bootstrap from resuming an
 -- exploration that already owns goals/history.
@@ -877,6 +880,99 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NUL
 -- per-agent LLM binding (agent-level default model): the column has been in the CREATE above since the first version;
 -- this ALTER is only a fallback for very old databases (idempotent).
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS agent_llm_routes (
+    agent_key TEXT NOT NULL REFERENCES agents(key) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('fallback','parallel')),
+    position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 2),
+    profile_id BIGINT NOT NULL REFERENCES llm_profiles(id) ON DELETE CASCADE,
+    PRIMARY KEY(agent_key,mode,position),
+    UNIQUE(agent_key,mode,profile_id)
+);
+
+-- Credenciais opcionais de contas próprias de teste. O servidor cifra o segredo
+-- antes da transação; nenhuma senha aparece nos nós do grafo ou em prompts.
+CREATE TABLE IF NOT EXISTS task_test_accounts (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL CHECK (slot IN ('A','B')),
+    mode TEXT NOT NULL CHECK (mode IN ('existing','create')),
+    username TEXT NOT NULL,
+    password_cipher BYTEA NOT NULL,
+    role_name TEXT NOT NULL DEFAULT '',
+    organization TEXT NOT NULL DEFAULT '',
+    registration_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, slot)
+);
+
+-- Matriz de cobertura comportamental por rota, método, identidade, estado e
+-- tipo de teste. A ausência de teste tem motivo explícito; 200 não vira achado.
+CREATE TABLE IF NOT EXISTS task_behavior_coverage (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT,
+    asset_id BIGINT,
+    route TEXT NOT NULL,
+    method TEXT NOT NULL,
+    role_name TEXT NOT NULL,
+    object_state TEXT NOT NULL,
+    test_type TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('tested_positive','tested_negative','untested','inconclusive')),
+    reason TEXT NOT NULL DEFAULT '',
+    evidence_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,route,method,role_name,object_state,test_type)
+);
+CREATE INDEX IF NOT EXISTS idx_task_behavior_coverage_task ON task_behavior_coverage(task_id,outcome);
+
+-- Sequência HTTP reutilizável pelo validador. Guarda o corpo modelo com
+-- placeholders, nunca a senha efetiva injetada pelo servidor.
+CREATE TABLE IF NOT EXISTS task_account_http_traces (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_id BIGINT NOT NULL,
+    account_slot TEXT NOT NULL CHECK (account_slot IN ('A','B')),
+    operation TEXT NOT NULL,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    request_body_template TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_account_http_traces_dispatch ON task_account_http_traces(dispatch_id,id);
+
+-- Canal HTTP OAST: o token público é aleatório; só seu hash fica no banco.
+-- DNS requer domínio próprio e configuração externa de zona autoritativa.
+CREATE TABLE IF NOT EXISTS task_oast_probes (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_id BIGINT NOT NULL,
+    asset_id BIGINT NOT NULL,
+    token_hash BYTEA NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '7 days')
+);
+CREATE TABLE IF NOT EXISTS task_oast_interactions (
+    id BIGSERIAL PRIMARY KEY,
+    probe_id BIGINT NOT NULL REFERENCES task_oast_probes(id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    remote_addr TEXT NOT NULL,
+    user_agent TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_oast_interactions_probe ON task_oast_interactions(probe_id,id);
+
+CREATE TABLE IF NOT EXISTS task_report_review_refreshes (
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL,
+    finding_id BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(task_id,intent_id,finding_id)
+);
+
 -- run_seconds per-run wall-clock default 600→1200: only the column default changes (affects future inserts); existing rows untouched.
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
@@ -1492,6 +1588,12 @@ CREATE TABLE IF NOT EXISTS task_credentials (
 );
 
 ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'block';
+-- domain_suffix autoriza apenas subdomínios na fronteira do domínio. A regra
+-- exact_domain existente continua necessária para a raiz.
+ALTER TABLE task_intercept_rules DROP CONSTRAINT IF EXISTS task_intercept_rules_kind_check;
+ALTER TABLE task_intercept_rules ADD CONSTRAINT task_intercept_rules_kind_check
+    CHECK (kind IN ('exact_domain','exact_ip','exact_url','fuzzy_domain',
+                   'fuzzy_ip','fuzzy_url','cidr','domain_suffix'));
 DROP TRIGGER IF EXISTS trg_task_intercept_rules_upd ON task_intercept_rules;
 CREATE TRIGGER trg_task_intercept_rules_upd BEFORE UPDATE ON task_intercept_rules
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1789,3 +1891,105 @@ CREATE TABLE IF NOT EXISTS task_path_scope (
     UNIQUE (task_id, path, access)
 );
 CREATE INDEX IF NOT EXISTS idx_task_path_scope_task ON task_path_scope(task_id);
+
+-- Inteligência de versões e CVEs: evidências permanecem ligadas ao ativo e à
+-- tarefa. Candidatas não são findings; somente uma validação reproduzida pode
+-- criar uma vulnerabilidade confirmada no grafo de exploração.
+CREATE TABLE IF NOT EXISTS version_recon_checks (
+    task_id      BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id     BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    outcome      TEXT NOT NULL CHECK (outcome IN ('observed','unidentified')),
+    note         TEXT NOT NULL DEFAULT '',
+    checked_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS version_observations (
+    id                   BIGSERIAL PRIMARY KEY,
+    task_id              BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id             BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    product              TEXT NOT NULL,
+    upstream_version     TEXT NOT NULL DEFAULT '',
+    distribution         TEXT NOT NULL DEFAULT '',
+    distribution_version TEXT NOT NULL DEFAULT '',
+    package_name         TEXT NOT NULL DEFAULT '',
+    package_revision     TEXT NOT NULL DEFAULT '',
+    method               TEXT NOT NULL,
+    evidence             TEXT NOT NULL,
+    confidence           JSONB NOT NULL DEFAULT '{}',
+    observed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fingerprint          TEXT NOT NULL,
+    UNIQUE (task_id, asset_id, fingerprint),
+    CONSTRAINT ck_version_confidence CHECK (jsonb_typeof(confidence) = 'object')
+);
+CREATE INDEX IF NOT EXISTS idx_version_observations_asset
+    ON version_observations(task_id, asset_id, observed_at DESC);
+
+CREATE TABLE IF NOT EXISTS cve_candidates (
+    id                  BIGSERIAL PRIMARY KEY,
+    observation_id      BIGINT NOT NULL REFERENCES version_observations(id) ON DELETE CASCADE,
+    cve_id              TEXT NOT NULL,
+    applicability       TEXT NOT NULL CHECK (applicability IN ('possible','uncertain','not_applicable')),
+    affected_versions   TEXT NOT NULL DEFAULT '',
+    fixed_versions      TEXT NOT NULL DEFAULT '',
+    conditions          TEXT NOT NULL DEFAULT '',
+    conditions_to_check TEXT[] NOT NULL DEFAULT '{}',
+    sources             JSONB NOT NULL DEFAULT '[]',
+    public_poc_url      TEXT NOT NULL DEFAULT '',
+    kev                 BOOLEAN NOT NULL DEFAULT false,
+    rationale           TEXT NOT NULL,
+    checked_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    hint_node_id        BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    verification_intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    UNIQUE (observation_id, cve_id),
+    CONSTRAINT ck_cve_sources CHECK (jsonb_typeof(sources) = 'array')
+);
+CREATE INDEX IF NOT EXISTS idx_cve_candidates_observation
+    ON cve_candidates(observation_id, checked_at DESC);
+
+-- Especialistas de tarefa: despacho, resultado estruturado e deduplicação.
+-- O resultado permanece ligado à intenção e aos ativos no grafo de exploração.
+CREATE TABLE IF NOT EXISTS task_specialist_dispatches (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    agent_key TEXT NOT NULL REFERENCES agents(key),
+    asset_ids BIGINT[] NOT NULL DEFAULT '{}',
+    evidence_node_ids BIGINT[] NOT NULL DEFAULT '{}',
+    signal TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    max_requests INTEGER NOT NULL DEFAULT 12,
+    requests_used INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed')),
+    result_node_id BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure_kind TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,intent_id,agent_key,fingerprint)
+);
+ALTER TABLE task_specialist_dispatches DROP CONSTRAINT IF EXISTS task_specialist_dispatches_status_check;
+ALTER TABLE task_specialist_dispatches ADD CONSTRAINT task_specialist_dispatches_status_check CHECK (status IN ('pending','running','completed','failed'));
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS requests_used INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS failure_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS error TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE task_specialist_dispatches ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_task_specialist_dispatches_task ON task_specialist_dispatches(task_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS task_specialist_results (
+    id BIGSERIAL PRIMARY KEY,
+    dispatch_id BIGINT NOT NULL REFERENCES task_specialist_dispatches(id) ON DELETE CASCADE,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    dedupe_key TEXT NOT NULL,
+    node_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    result JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(task_id,dedupe_key)
+);

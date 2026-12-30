@@ -50,7 +50,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMProfile, Task } from "@/lib/types";
+import type { LLMProfile, Task, TaskSpecialistDispatch } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
@@ -259,6 +259,8 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
+  // Samuel's specialist-dispatch feature keeps its own local state: the task-detail reducer does not manage it.
+  const [specialistDispatches, setSpecialistDispatches] = React.useState<TaskSpecialistDispatch[]>([]);
 
   React.useEffect(() => {
     api
@@ -266,6 +268,14 @@ function TaskDetailInner() {
       .then((items) => dispatch({ type: "profilesLoaded", profiles: items }))
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
   }, []);
+
+  React.useEffect(() => {
+    if (!id) return;
+    const refresh = () => void api.taskSpecialistDispatches(id).then(setSpecialistDispatches).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, [id]);
 
   React.useEffect(() => {
     let alive = true;
@@ -364,6 +374,16 @@ function TaskDetailInner() {
       load();
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
+  async function finishTask() {
+    try {
+      await api.finishTask(id);
+      toast.success("Tarefa encerrada manualmente");
+      load();
+    } catch (error) {
+      toast.error((error as Error).message);
     }
   }
 
@@ -534,9 +554,21 @@ function TaskDetailInner() {
             {controlIcon}
             {controlLabel}
           </Button>
+          {task.completion_mode === "manual" && !terminal && (
+            <Button size="sm" variant="secondary" onClick={finishTask}>Concluir tarefa</Button>
+          )}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <ScopeApprovalBanner key={id} taskId={id} />
+        {specialistDispatches.length > 0 && (
+          <div className="flex flex-wrap gap-2 text-xs" aria-label="Execuções dos especialistas">
+            {specialistDispatches.slice(0, 6).map((d) => (
+              <span key={d.dispatch_id} className="rounded border px-2 py-1" title={d.error || `Intenção #${d.intent_id}`}>
+                {d.agent_key} · {({ pending: "pendente", running: "executando", completed: "concluído", failed: "falhou" } as const)[d.status]} · tentativa {d.attempts} · {d.tool_calls} ferramentas · orçamento solicitado {d.max_requests} requisições
+              </span>
+            ))}
+          </div>
+        )}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

@@ -285,11 +285,6 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
 	}
-	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
-			return cfg, true
-		}
-	}
 	if _, cfg, ok := r.s.globalProvider(); ok {
 		return cfg, true
 	}
@@ -417,7 +412,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			if callErr != nil && ctx.Err() == nil &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
-				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
+				log.Printf("[task-llm] task %s chamada não-streaming falhou, %v depois nova tentativa com mesmo provider (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
 				if sleepCtx(ctx, backoff) {
 					return llm.Message{}, "", total, ctx.Err() // cancelled during backoff → stop
@@ -563,7 +558,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				if streamErr != nil && !committed && ctx.Err() == nil &&
 					attempt < retries && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
-					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
+					log.Printf("[task-llm] task %s falha no stream antes de submeter, %v depois nova tentativa com mesmo provider (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
 					if sleepCtx(ctx, backoff) {
 						yield(llm.StreamEvent{}, ctx.Err()) // cancelled during backoff → stop
@@ -734,6 +729,9 @@ func isRetryableStreamError(err error) bool {
 	if isQuotaExhaustedError(err) || llmpolicy.IsThinkingCompatibilityRetried(err) {
 		return false
 	}
+	if errors.Is(err, agent.ErrCodexInvalidToolArguments) {
+		return false
+	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "too long") || strings.Contains(s, "context length") ||
 		strings.Contains(s, "context_length") || strings.Contains(s, "maximum context") ||
@@ -744,9 +742,7 @@ func isRetryableStreamError(err error) bool {
 	case 400, 401, 402, 403, 404, 413, 422:
 		return false
 	}
-	// Everything else (transport reset/EOF/timeout, 408/429/5xx, in-stream error events
-	// such as anthropic overloaded_error, etc.) is treated as transient and retryable.
-	return true
+	return llmpool.EligibleForFailover(context.Background(), err)
 }
 
 // CompactionWindow mirrors current()'s precedence so the context window always
@@ -755,33 +751,10 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
+	if _, cfg, ok := r.s.globalProvider(); ok {
+		return cfg.CompactionWindow()
 	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	if len(chain) == 0 {
-		if _, cfg, ok := r.s.globalProvider(); ok {
-			return cfg.CompactionWindow()
-		}
-		return (agent.Config{}).CompactionWindow()
-	}
-	minimum := 0
-	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
-			window := cfg.CompactionWindow()
-			if minimum == 0 || window < minimum {
-				minimum = window
-			}
-		}
-	}
-	if minimum == 0 {
-		return (agent.Config{}).CompactionWindow()
-	}
-	return minimum
+	return (agent.Config{}).CompactionWindow()
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -793,6 +766,13 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // returned provider is not the Pool.
 func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, int64, bool) {
 	id := s.effectiveProfileForAgent(agentKey, nil)
+	if id == nil && s.m != nil && s.m.pg != nil {
+		if routes, err := s.m.pg.GetAgentLLMRoutes(agentKey); err == nil && len(routes.FallbackIDs) > 0 {
+			if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+				id = &active.ID
+			}
+		}
+	}
 	if id == nil {
 		return nil, agent.Config{}, 0, false
 	}
@@ -800,7 +780,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	if !ok {
 		return nil, agent.Config{}, 0, false
 	}
-	return s.poolForBinding(*id, prov, cfg), cfg, *id, true
+	return s.providerForAgentRoute(agentKey, *id, prov, cfg), cfg, *id, true
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -836,15 +816,7 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	if t == nil || len(agentKeys) == 0 {
 		return false
 	}
-	state := t.llmStateSnapshot()
-	unboundReady := false
-	if len(state.ProfileIDs) > 0 {
-		if state.ActiveID != nil {
-			_, _, unboundReady = s.providerForProfile(*state.ActiveID)
-		}
-	} else {
-		_, _, unboundReady = s.globalProvider()
-	}
+	_, _, unboundReady := s.globalProvider()
 	for _, key := range agentKeys {
 		if _, _, _, ok := s.agentBindingProvider(key); ok {
 			continue

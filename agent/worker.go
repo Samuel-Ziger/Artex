@@ -201,7 +201,7 @@ func (w *Worker) RunTimeout() time.Duration {
 // for work that did not finish (the planner finds it through its planning
 // continuations), then end with a plain-text one-liner (which becomes this
 // run's displayed result).
-const settleWrapUpPrompt = "You are about to be terminated because your budget is exhausted. Do not run any more commands/probes. Please, in order: (1) write back everything you have identified above but not yet written back, item by item: new assets with insert_assets, exploration conclusions/facts with record_fact, confirmed findings with report_finding; (2) if you leave work unfinished (a build, a download, a scan or an exploit attempt that did not complete), record it with record_fact, outcome incomplete, and a checkpoint that says what is already done, the path of the files it left in your work directory, the command that was running and the next step, so that it can be continued instead of started over; never copy literal secrets (passwords, tokens, cookies, Authorization headers) into the checkpoint; (3) **finally, in a single standalone sentence of plain text** summarize what you did and which key conclusions you reached (this sentence is shown as this run's result, so be sure to output it)."
+const settleWrapUpPrompt = "Esta execução está terminando por limite de orçamento. Não inicie novos comandos nem sondagens. Em ordem: (1) registre agora tudo o que já identificou e ainda não gravou — ativos com insert_assets, conclusões/fatos com record_fact e vulnerabilidades confirmadas com report_finding; (2) se algo ficou incompleto (uma compilação, um download, um scan ou uma tentativa de exploração que não terminou), registre com record_fact, outcome incomplete, e um checkpoint que diga o que já foi feito, o caminho dos arquivos deixados no seu diretório de trabalho, o comando que estava em execução e o próximo passo, para que possa ser continuado em vez de recomeçado; nunca copie segredos literais (senhas, tokens, cookies, cabeçalhos Authorization) para o checkpoint; (3) por fim, escreva uma frase de texto puro em português do Brasil resumindo o trabalho e a conclusão principal. Essa frase será exibida ao usuário."
 
 func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
@@ -428,9 +428,9 @@ func artifactSpec(dir string) string {
 	dir = promptWorkDir(dir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; the absolute path above is the container path for shell commands only"
+		containerNote = "; o caminho absoluto acima é o caminho do contêiner, apenas para comandos de shell"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Arquivos intermediários**: grave todos os artefatos intermediários — scripts, payloads, respostas capturadas e dados temporários — no diretório de trabalho desta tarefa " + dir + " (é o seu diretório de trabalho atual; use caminhos relativos para comandos de shell e ferramentas de arquivo" + containerNote + "). Não grave em /tmp, não use outros caminhos absolutos e não invente caminhos sob /app."
 }
 
 // workerArtifactSpec is the worker's section [C]: its per-intent run dir is
@@ -440,9 +440,9 @@ func workerArtifactSpec(runDir string) string {
 	dir := promptWorkDir(runDir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; the absolute path above is the container path for shell commands only"
+		containerNote = "; o caminho absoluto acima é o caminho do contêiner, apenas para comandos de shell"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**." + workerSharedDirRule
+	return "\n\n**Arquivos intermediários**: grave todos os artefatos intermediários — scripts, payloads, respostas capturadas e dados temporários — no diretório dedicado desta intenção " + dir + " (já criado automaticamente e definido como seu diretório de trabalho atual; basta usar caminhos relativos, sem mkdir manual" + containerNote + "). Não grave em /tmp, não use outros caminhos absolutos e não invente caminhos sob /app." + workerSharedDirRule
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
@@ -556,17 +556,19 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
 // segment (workerArtifactSpec(runDir)) without reordering any text:
-//   - staticPart  = body + untrustedContentTail + workerTrafficBlock
-//   - dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock
+//   - staticPart  = body + untrustedContentTail + offensiveEvidenceDirective + workerTrafficBlock
+//   - dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock + langDirective (output-language tail, last)
 //
 // Custom DB prompts that reference {{.Now}} remain volatile inside staticPart.
 func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, dynamicHead string) {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+	body := renderSystem("worker", workerDefaultTmplPt, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock()
-	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
+	staticPart = body + untrustedContentTail(body) + workerGrantsRule + offensiveEvidenceDirective + workerTrafficBlock(caCert != "") + workerDebriefBlock()
+	// langDirective stays last (the output-language tail a DB body can't drop) and
+	// in the volatile head so it reflects the configured display language per run.
+	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock() + langDirective(resolveOutputLang())
 	return staticPart, dynamicHead
 }
 

@@ -42,7 +42,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
-		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
+		log.Printf("[concurrency] falha ao iniciar task %s: %v", t.ID, err)
 	}
 }
 
@@ -475,7 +475,7 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 				"the task currently cannot resolve a runnable Planner/Worker LLM and has released its concurrency slot; it continues in queue order once the configuration recovers"))
 			if err := s.m.EnqueueTask(task.ID, mode); err != nil {
 				s.engine.Resume(task)
-				log.Printf("[concurrency] task %s failed to enqueue due to LLM unavailability: %v", task.ID, err)
+				log.Printf("[concurrency] falha ao enfileirar task %s por LLM indisponível: %v", task.ID, err)
 				continue
 			}
 			s.engine.emitActivity(task, db.Activity{Worker: "system", Kind: "text",
@@ -606,7 +606,7 @@ func (s *Server) reviveTask(t *Task) {
 		return
 	}
 	if _, err := s.admitTask(t, "resume"); err != nil {
-		log.Printf("[revive] task %s failed to revive: %v", t.ID, err)
+		log.Printf("[revive] falha ao restaurar task %s: %v", t.ID, err)
 	}
 }
 
@@ -720,7 +720,18 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		}
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("goal decomposition produced no valid goals")
+		// No decomposed goals (LLM error / no provider): use the raw task goal verbatim
+		// as a single goal so the task still has something to judge against. This is the
+		// only path that writes here — decomposed goals are already persisted by the tool.
+		if g := strings.TrimSpace(t.Goal); g != "" {
+			log.Printf("[goals] task %s: decomposição de objetivos via LLM não produziu resultado, revertendo para \"objetivo original como objetivo único\"", t.ID)
+			origin, _ := t.Store.OriginFactID()
+			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+			if origin > 0 && id > 0 {
+				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+			}
+			specs = []goalSpec{{Text: g}}
+		}
 	}
 	return specs, nil
 }

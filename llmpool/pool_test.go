@@ -240,6 +240,88 @@ func TestRequestErrorsAreLoggedWithoutTheirBody(t *testing.T) {
 	}
 }
 
+func TestClaudeCodePlanLimitFallsBackToReserve(t *testing.T) {
+	primary := &fakeProv{name: "claude", errs: []error{errors.New("Claude Code não concluiu a rodada: You've hit your weekly limit")}}
+	reserve := okProv("daybreak", "resposta da reserva")
+	reg := NewRegistry(nil, nil)
+	pool := New([]*Member{member(1, "claude", 10, primary), member(2, "daybreak", 5, reserve)}, reg)
+
+	got, err := drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || got != "resposta da reserva" {
+		t.Fatalf("primeira rodada: texto=%q erro=%v", got, err)
+	}
+	if !reg.IsOpen(1) {
+		t.Fatal("limite do plano deve abrir o disjuntor imediatamente")
+	}
+	_, err = drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || primary.calls != 1 || reserve.calls != 2 {
+		t.Fatalf("segunda rodada: erro=%v chamadas claude=%d reserva=%d", err, primary.calls, reserve.calls)
+	}
+}
+
+func TestCodexExpiredLoginFallsBackToAnotherProvider(t *testing.T) {
+	primary := &fakeProv{name: "codex", errs: []error{errors.New("Codex CLI Daybreak falhou: exit status 1: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.")}}
+	reserve := okProv("deepseek", "resposta da reserva")
+	reg := NewRegistry(nil, nil)
+	pool := New([]*Member{member(1, "codex", 10, primary), member(2, "deepseek", 5, reserve)}, reg)
+
+	got, err := drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || got != "resposta da reserva" {
+		t.Fatalf("primeira rodada: texto=%q erro=%v", got, err)
+	}
+	if !reg.IsOpen(1) {
+		t.Fatal("sessão expirada deve abrir o disjuntor imediatamente")
+	}
+	_, err = drain(pool.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || primary.calls != 1 || reserve.calls != 2 {
+		t.Fatalf("segunda rodada: erro=%v chamadas codex=%d reserva=%d", err, primary.calls, reserve.calls)
+	}
+}
+
+func TestCodexSessionExpiredClassification(t *testing.T) {
+	for _, message := range []string{
+		"Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+		"Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+	} {
+		if !IsCodexSessionExpiredMessage(message) || !shouldFailover(context.Background(), errors.New(message)) {
+			t.Errorf("falha de login não reconhecida: %q", message)
+		}
+	}
+	for _, message := range []string{"refresh token", "status 403: forbidden", "invalid prompt"} {
+		if IsCodexSessionExpiredMessage(message) {
+			t.Errorf("falso erro de login: %q", message)
+		}
+	}
+}
+
+func TestClaudeUsageLimitClassification(t *testing.T) {
+	for _, message := range []string{
+		"You've hit your session limit · resets at 5pm",
+		"Claude Code falhou: exit status 1: You've hit your 5-hour limit · resets 6:20pm",
+		"You've hit your 12 hour limit",
+		"You’ve hit your weekly limit",
+		"You've hit your Opus limit",
+		"You've hit your Sonnet limit",
+		"You've hit your monthly spend limit",
+		"You've hit your individual usage limit",
+		"Out of usage credits",
+		"Credit balance too low",
+	} {
+		if !IsClaudeUsageLimitMessage(message) {
+			t.Errorf("limite não reconhecido: %q", message)
+		}
+	}
+	for _, message := range []string{
+		"You've used 85% of your weekly limit",
+		"rate limit exceeded",
+		"You've hit your context limit",
+	} {
+		if IsClaudeUsageLimitMessage(message) {
+			t.Errorf("falso limite: %q", message)
+		}
+	}
+}
+
 // A 402 is deterministic: one failure must open the breaker, so the NEXT request
 // skips that profile entirely instead of paying for another round-trip.
 func TestHardFailureTripsBreakerImmediately(t *testing.T) {
@@ -446,6 +528,14 @@ func TestShouldFailoverByStatus(t *testing.T) {
 	// A transport error carries no status and must fail over.
 	if !shouldFailover(context.Background(), errors.New("dial tcp: connection reset by peer")) {
 		t.Error("network error should fail over")
+	}
+	for _, s := range []string{"Invalid prompt", "status 403: safety policy", "model refused request"} {
+		if shouldFailover(context.Background(), errors.New(s)) {
+			t.Errorf("recusa indevida no fallback: %s", s)
+		}
+	}
+	if !shouldFailover(context.Background(), errors.New("status 403: billing_hard_limit_reached")) {
+		t.Error("quota precisa permitir fallback")
 	}
 }
 

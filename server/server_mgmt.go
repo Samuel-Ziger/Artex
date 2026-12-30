@@ -231,7 +231,7 @@ func (s *Server) abortTaskDelete(taskID string) {
 			state := task.lifecycleSnapshot()
 			keepPaused = state.Paused || state.Queued
 			if getErr != nil {
-				slog.Warn("[task-delete] failed to read persisted state, restoring barrier from in-memory state", "task_id", taskID, "err", getErr)
+				slog.Warn("[task-delete] falha ao ler estado persistido, restaurando barreira a partir do estado em memória", "task_id", taskID, "err", getErr)
 			}
 		} else if getErr == nil {
 			// The request targeted a task that does not exist. Do not retain a
@@ -390,7 +390,7 @@ func (s *Server) pgCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	// starter prompt so the editor shows something editable from the start.
 	if err := pg.SeedPromptIfEmpty(a.ID, agent.DefaultAssistantPrompt); err != nil {
-		slog.Error("[agents] failed to seed starter prompt", "agent", a.Key, "err", err)
+		slog.Error("[agents] falha ao semear starter prompt", "agent", a.Key, "err", err)
 	}
 	writeJSON(w, 200, agentDTO(a))
 }
@@ -438,10 +438,10 @@ func (s *Server) pgDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.RemoveAgentFromToolBindings(a.Key); err != nil {
-		slog.Error("[agents] failed to clean up tool bindings", "agent", a.Key, "err", err)
+		slog.Error("[agents] falha ao limpar vínculos de ferramentas", "agent", a.Key, "err", err)
 	}
 	if err := pg.DeleteTriggersForAgent(a.Key); err != nil {
-		slog.Error("[agents] failed to clean up triggers", "agent", a.Key, "err", err)
+		slog.Error("[agents] falha ao limpar gatilhos", "agent", a.Key, "err", err)
 	}
 	writeJSON(w, 200, map[string]any{"deleted": a.Key})
 }
@@ -479,7 +479,9 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		WebSearch        *bool `json:"web_search"`
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id is tri-state: field omitted = leave unchanged; explicit null = unbind (follow task/global); number = bind that profile.
-		LLMProfileID json.RawMessage `json:"llm_profile_id"`
+		LLMProfileID       json.RawMessage `json:"llm_profile_id"`
+		FallbackProfileIDs *[]int64        `json:"fallback_profile_ids"`
+		ParallelProfileID  json.RawMessage `json:"parallel_profile_id"`
 		// P3 post-trigger handling policy (the three are optional as a group; providing any one writes the whole set; none provided = leave unchanged).
 		TriggerRunMode     *string `json:"trigger_run_mode"`
 		TriggerMergeMode   *string `json:"trigger_merge_mode"`
@@ -489,20 +491,67 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	profileChanged := false
-	if req.LLMProfileID != nil { // key present (number or null)
-		var id *int64
-		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
-			writeErr(w, 400, "invalid llm_profile_id format")
+	routeChanged := req.FallbackProfileIDs != nil || req.ParallelProfileID != nil
+	var routeConfig db.AgentLLMRoutes
+	if routeChanged {
+		var routeErr error
+		routeConfig, routeErr = pg.GetAgentLLMRoutes(a.Key)
+		if routeErr != nil {
+			writeErr(w, 500, routeErr.Error())
 			return
 		}
-		if id != nil { // bind: validate the target profile
-			if _, ok := s.loadProfileConfig(*id); !ok {
-				writeErr(w, 400, "the specified LLM profile does not exist or is invalid")
+		if req.FallbackProfileIDs != nil {
+			routeConfig.FallbackIDs = *req.FallbackProfileIDs
+		}
+		if req.ParallelProfileID != nil {
+			if err := json.Unmarshal(req.ParallelProfileID, &routeConfig.ParallelID); err != nil {
+				writeErr(w, 400, "parallel_profile_id inválido")
 				return
 			}
 		}
-		if err := pg.SetAgentLLMProfile(a.Key, id); err != nil {
+		for _, id := range routeConfig.FallbackIDs {
+			if _, ok := s.loadProfileConfig(id); !ok {
+				writeErr(w, 400, "LLM de reserva inválida")
+				return
+			}
+		}
+		if routeConfig.ParallelID != nil {
+			if _, ok := s.loadProfileConfig(*routeConfig.ParallelID); !ok {
+				writeErr(w, 400, "LLM paralela inválida")
+				return
+			}
+		}
+	}
+	profileChanged := false
+	primary := a.LLMProfileID
+	if req.LLMProfileID != nil { // key present (number or null)
+		if err := json.Unmarshal(req.LLMProfileID, &primary); err != nil {
+			writeErr(w, 400, "formato de llm_profile_id inválido")
+			return
+		}
+		if primary != nil { // bind: validate the target profile
+			if _, ok := s.loadProfileConfig(*primary); !ok {
+				writeErr(w, 400, "o perfil de LLM especificado não existe ou é inválido")
+				return
+			}
+		}
+	}
+	if routeChanged {
+		if err := db.ValidateAgentLLMRoutes(primary, routeConfig); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if routeConfig.ParallelID != nil && a.Role != "assistant" {
+			writeErr(w, 400, "modo paralelo disponível para agentes de conversa")
+			return
+		}
+		if err := pg.SetAgentLLMRoutes(a.Key, primary, routeConfig); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		profileChanged = true
+	} else if req.LLMProfileID != nil {
+		if err := pg.SetAgentLLMProfile(a.Key, primary); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -591,6 +640,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	// Optional list of LLM profiles (id/name/model/whether default) for the frontend's "default model" dropdown; the current binding is in agent.llm_profile_id.
 	profs, _ := pg.ListProfiles()
+	routes, _ := pg.GetAgentLLMRoutes(a.Key)
 	llmProfiles := make([]map[string]any, 0, len(profs))
 	for _, p := range profs {
 		llmProfiles = append(llmProfiles, map[string]any{
@@ -601,6 +651,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
 		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
 		"llm_profiles": llmProfiles, // bindable LLM profile candidates
+		"llm_routes":   routes,
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // saved wrap-up prompt (empty = use the built-in default)
 		"wrapup_default":           agent.WrapupDefault(a.Key),      // built-in default (for placeholder / restore-default)
@@ -936,7 +987,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	// catalog query, so agent assembly never pays for this aggregate.
 	counts, countErr := pg.ToolUsageCounts()
 	if countErr != nil {
-		slog.Warn("[tools] failed to read call stats", "err", countErr)
+		slog.Warn("[tools] falha ao ler estatísticas de chamadas", "err", countErr)
 	} else {
 		for _, tool := range ts {
 			tool.Calls = counts[tool.Key]
@@ -1177,7 +1228,7 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		m.ID = id
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
-			slog.Error("[mcp] tool discovery failed after adding mcp", "mcp", m.Name, "err", derr)
+			slog.Error("[mcp] falha na descoberta de ferramentas após adicionar mcp", "mcp", m.Name, "err", derr)
 		}
 		cancel()
 	}
@@ -1288,7 +1339,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 	if s.m.pg != nil {
 		stats, err := s.m.pg.SkillStats()
 		if err != nil {
-			slog.Warn("[skills] failed to read call stats", "err", err)
+			slog.Warn("[skills] falha ao ler estatísticas de chamadas", "err", err)
 		}
 		for _, st := range stats {
 			statBySkill[st.Skill] = st
@@ -2468,6 +2519,19 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if p.Format == "chatgpt-plan" || p.Format == "codex-cli" || p.Format == "claude-cli" {
+		// Credentials belong to the OAuth token store, never to a profile row.
+		// The plan endpoint currently requires streaming, stateless inference and
+		// does not accept an output-token cap.
+		p.APIKey = ""
+		p.BaseURL = ""
+		p.Streaming = true
+		p.MaxTokens = 0
+		p.SessionHeaderKey = ""
+		if p.Format == "codex-cli" && p.ReasoningEffort == "" {
+			p.ReasoningEffort = "ultra"
+		}
+	}
 	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
 	if body.RequestTimeoutSeconds != nil {
 		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
@@ -3172,6 +3236,20 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
 		return
 	}
+	if strings.TrimSpace(req.Provider) == "codex-cli" {
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"gpt-6-sol", "gpt-5.6-sol"}})
+		return
+	}
+	if strings.TrimSpace(req.Provider) == "claude-cli" {
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5", "claude-sonnet-5"}})
+		return
+	}
+	if strings.TrimSpace(req.Provider) == "chatgpt-plan" {
+		// NOTE(merge): login por plano ChatGPT (chatgptplan/s.chatGPTPlan) removido na
+		// linhagem BaaRai/Neuro; ainda nao religado nesta build mesclada.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "login por plano ChatGPT indisponivel nesta build (a religar)"})
+		return
+	}
 	var storedProfile *db.LLMProfile
 	if req.ProfileID != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
@@ -3209,6 +3287,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	rawBaseURL := strings.TrimSpace(req.BaseURL)
 	baseURL := strings.TrimRight(rawBaseURL, "/")
 	defaultOllama := provider == "ollama" && rawBaseURL == ""
+	if provider == "deepseek" && baseURL == "" {
+		baseURL = "https://api.deepseek.com"
+	}
+	if provider == "openrouter" && baseURL == "" {
+		baseURL = "https://openrouter.ai/api/v1"
+	}
 
 	// Candidate endpoints to try in order. Some Anthropic-compatible providers
 	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose
@@ -3232,7 +3316,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 
 	var candidates []candidate
 	switch provider {
-	case "openai", "openai-responses":
+	case "openai", "openai-responses", "openrouter", "deepseek":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
 		// endpoint URL of either format.
 		if baseURL == "" {

@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BaaRai/NeuroArtex/agent"
+	"github.com/BaaRai/NeuroArtex/config"
 	"github.com/BaaRai/NeuroArtex/archivestore"
 	"github.com/BaaRai/NeuroArtex/cvss"
 	"github.com/BaaRai/NeuroArtex/db"
@@ -54,6 +55,7 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
+	outputLang atomic.Value // idioma de saida em cache (restaurado do Artex)
 	dreamer       *dreamerService
 	dnslogService dnslogService
 	dnslogWG      sync.WaitGroup
@@ -121,6 +123,8 @@ type Server struct {
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 	frameAncestors string         // ARTEX_FRAME_ANCESTORS; empty keeps 'self' / SAMEORIGIN
+	testAccountMu      sync.Mutex
+	testAccountClients map[string]*http.Client
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -272,6 +276,7 @@ type triggeredRun struct {
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
 	targetGate bool
+	dispatchID int64 // specialist dispatch; never merged with other triggers
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
@@ -291,6 +296,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	if m != nil && m.pg != nil {
 		m.pg.SetPuctSignals(s.engine.taskPuctSignals)
+	}
+	// Specialist dispatch recovery (Samuel): re-queue dispatches a previous run
+	// left mid-flight so specialist work is not silently dropped on restart.
+	if m != nil && m.pg != nil {
+		if err := m.pg.RecoverTaskSpecialistDispatches(); err != nil {
+			log.Printf("[specialists] falha ao recuperar despachos: %v", err)
+		}
 	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
@@ -399,6 +411,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				TaskProxy:           s.browserProxyForTask,
 			})
 		}
+		// religa idioma de saida (restaurado do Artex): texto do agente + rotulos do backend
+		s.outputLang.Store(s.loadOutputLanguage())
+		resolveLang := s.outputLanguage
+		agent.OutputLanguage = resolveLang
+		config.CurrentLanguage = resolveLang
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
@@ -464,6 +481,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	m.SetTerminalHook(s.releaseFinishedTask)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
+	s.recoverRejectedSpecialistResults()
+	s.retryInterruptedSpecialistRuns()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.startDreamer()
@@ -962,7 +981,22 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 // config was active.
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 	ca := s.chatAgentRef()
-	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
+	eff := s.effectiveProfileForAgent(c.AgentKey, nil)
+	if eff == nil && s.m.pg != nil {
+		if routes, err := s.m.pg.GetAgentLLMRoutes(c.AgentKey); err == nil && len(routes.FallbackIDs) > 0 {
+			if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+				eff = &active.ID
+			}
+		}
+	}
+	if eff != nil {
+		if s.m.pg != nil {
+			if routes, err := s.m.pg.GetAgentLLMRoutes(c.AgentKey); err == nil && len(routes.FallbackIDs) > 0 {
+				if prov, cfg, ok := s.providerForProfile(*eff); ok {
+					return s.newChatAgent(s.providerForAgentRoute(c.AgentKey, *eff, prov, cfg), cfg)
+				}
+			}
+		}
 		if pa := s.chatAgentForProfile(*eff); pa != nil {
 			ca = pa
 		}
@@ -1100,6 +1134,18 @@ func (s *Server) publishProfileChat(id int64, generation uint64, ca *agent.ChatA
 	if generation == s.provCacheGen {
 		s.profChatAgents[id] = ca
 	}
+	return ca
+}
+
+func (s *Server) newChatAgent(prov llm.Provider, cfg agent.Config) *agent.ChatAgent {
+	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	ca := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
+	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetWebSearch(s.m.WebSearchOpts())
+	ca.SetGuard(s.chatGuard())
+	ca.SetNonStreaming(nonStreamingResolver(cfg))
+	ca.SetMaxTokens(maxTokensResolver(cfg))
+	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
 	return ca
 }
 
@@ -1243,6 +1289,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
 	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
+	s.handle(mux, "GET /api/tasks/{id}/specialists", perm.Authenticated, s.listTaskSpecialistDispatches)
+	s.handle(mux, "GET /api/tasks/{id}/assets/{assetID}/version-intelligence", perm.Authenticated, s.taskAssetVersionIntelligence)
+	s.handle(mux, "POST /api/tasks/{id}/finish", perm.Authenticated, s.finishTaskManually)
 
 	// asset system
 	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
@@ -1534,6 +1583,9 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
+	// OAST HTTP callback (Samuel): out-of-band interaction probes land here,
+	// outside the authenticated /api surface so external targets can reach them.
+	root.HandleFunc("/oast/{token}", s.oastHTTPCallback)
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
@@ -1775,6 +1827,34 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+func (s *Server) finishTaskManually(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "tarefa não encontrada")
+		return
+	}
+	if t.CompletionMode != "manual" {
+		writeErr(w, 409, "a tarefa não usa encerramento manual")
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "tarefa indisponível")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	won, err := s.m.SetTaskStatusGuarded(t.ID, "done")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !won {
+		writeErr(w, 409, "tarefa já encerrada")
+		return
+	}
+	s.engine.cancelExec(t.ID, agent.AbortGoalMet)
+	writeJSON(w, 200, map[string]any{"id": t.ID, "status": "done"})
+}
+
 // controlIntent pauses, resumes, or cancels one local worker intent. A running
 // worker is always stopped before state mutation/cleanup, preventing tool output
 // that arrives after the user action from recreating deleted blackboard records.
@@ -1872,7 +1952,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	log.Printf("[task] #%s intent #%d reopened (rerun)", t.ID, iid)
+	log.Printf("[task] #%s intenção #%d reaberta (reexecução)", t.ID, iid)
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": iid, "queued": queued})
 }
 
@@ -1926,7 +2006,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		log.Printf("[task] #%s batch-reopened %d blocked intents", t.ID, n)
+		log.Printf("[task] #%s reabertas em lote %d intenções blocked", t.ID, n)
 	}
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": n, "queued": queued})
 }
@@ -2347,6 +2427,7 @@ type taskCredentialReq struct {
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -2823,12 +2904,12 @@ func (s *Server) seed(t *Task, text string) {
 	}
 	scheme, host, port, ok := parseTargetForTask(text, appScopes, androidTask)
 	if !ok {
-		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
+		log.Printf("[seed] task %s: não foi possível extrair host/IP alvo de %q, site não criado (configure o scope manualmente)", t.ID, text)
 		return
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
+		log.Printf("[seed] task %s: alvo %q é um gateway de LLM, recusado como alvo de pentest", t.ID, host)
 		return
 	}
 
@@ -2857,7 +2938,7 @@ func (s *Server) seed(t *Task, text string) {
 			_ = t.Store.Anchor(begin, rootID)
 		}
 	}
-	log.Printf("[seed] task %s: target site %s", t.ID, u)
+	log.Printf("[seed] task %s: site alvo %s", t.ID, u)
 	// No Notify here: whether the first round fires is decided solely by engine.Run's HasActiveIntent (seed-intent tasks
 	// skip the first round). seed runs before Run; a Notify here would buffer into the channel and be consumed when plannerLoop
 	// starts, bypassing Run's gate → seed tasks would wrongly fire a first round.
@@ -2872,13 +2953,13 @@ func (s *Server) seedFirstIntent(t *Task) {
 	summary := fmt.Sprintf("Complete the task goal: %s (task: %s)", t.Goal, t.Description)
 	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
 	if err != nil {
-		log.Printf("[seed] task %s: failed to issue seed intent: %v", t.ID, err)
+		log.Printf("[seed] task %s: falha ao emitir intenção semente: %v", t.ID, err)
 		return
 	}
 	if origin, _ := t.Store.OriginFactID(); origin > 0 {
 		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
 	}
-	log.Printf("[seed] task %s: seed intent #%d issued", t.ID, id)
+	log.Printf("[seed] task %s: intenção semente #%d emitida", t.ID, id)
 }
 
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
@@ -5004,7 +5085,7 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", hash+".bin"))
 	if _, err := io.Copy(w, f); err != nil {
-		log.Printf("[traffic] blob %s download interrupted: %v", hash, err)
+		log.Printf("[traffic] download do blob %s interrompido: %v", hash, err)
 	}
 }
 

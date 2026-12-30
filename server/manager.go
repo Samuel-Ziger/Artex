@@ -74,6 +74,7 @@ type Task struct {
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	CompletionMode       string                 `json:"completion_mode"`
 	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
@@ -462,6 +463,7 @@ func (m *Manager) notifyTerminal(taskID string) {
 // Settings keys the UI toggles at runtime.
 const (
 	settingTrafficCapture      = "traffic_capture"
+	settingOutputLanguage = "output_language"
 	settingAgentTrafficBinding = "agent_traffic_binding"
 	settingWebSearchOn         = "web_search_enabled"
 	settingWebSearchBackend    = "web_search_backend"
@@ -1048,7 +1050,7 @@ const browserMCPName = "browser"
 func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	servers, err := m.pg.ListMCP()
 	if err != nil {
-		log.Printf("[mcp] browser proxy sync: failed to read MCP list: %v", err)
+		log.Printf("[mcp] sincronização de proxy do browser: falha ao ler lista de MCP: %v", err)
 		return false, err
 	}
 	var srv *pgdb.MCPServer
@@ -1080,7 +1082,7 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	srv.Args = encodeJSON(args)
 	srv.Env = encodeJSON(env)
 	if _, err := m.pg.SaveMCP(srv); err != nil {
-		log.Printf("[mcp] browser proxy sync failed: %v", err)
+		log.Printf("[mcp] falha na sincronização de proxy do browser: %v", err)
 		return false, err
 	}
 	if proxy != "" {
@@ -1420,6 +1422,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		PlanQuietMode:       pt.PlanQuietMode,
 		CoverageEnabled:     pt.CoverageEnabled,
+		CompletionMode:      pt.CompletionMode,
 		TaskMode:            pt.TaskMode,
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),

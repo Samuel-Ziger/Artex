@@ -125,6 +125,7 @@ import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
+import { taskCategoryPreset } from "@/lib/task-category-presets";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
@@ -3490,11 +3491,47 @@ function CreateTaskSheet({
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
+  // Samuel's create-side fields: scope targets/exclusions/restrictions, manual-completion gate, test accounts and the
+  // category-preset tracker. NeuroArtex's create-task-sheet.reducer does not model these, so they stay as local state.
+  const [scopeTargetsText, setScopeTargetsText] = React.useState("");
+  const [excludedTargetsText, setExcludedTargetsText] = React.useState("");
+  const [scopeRestrictions, setScopeRestrictions] = React.useState("");
+  const [completionMode, setCompletionMode] = React.useState<"automatic" | "manual">("automatic");
+  const [testAccounts, setTestAccounts] = React.useState<
+    Record<
+      "A" | "B",
+      { mode: "none" | "existing" | "create"; username: string; password: string; role_name: string; organization: string }
+    >
+  >({
+    A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+    B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+  });
+  const lastCategoryPresetRef = React.useRef<{ description: string; goal: string } | null>(null);
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
+
+  const categoryPreset = taskCategoryPreset(categories.find((category) => category.id === categoryID)?.name);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only when the resolved category preset changes, not on every description/goal keystroke.
+  React.useEffect(() => {
+    if (!categoryPreset) return;
+    // description/goal/selectedTemplateID are reducer-managed, so update them via dispatch; completionMode stays local (the reducer does not model it).
+    dispatch({
+      type: "formFieldChanged",
+      patch: {
+        description:
+          !description.trim() || description === lastCategoryPresetRef.current?.description
+            ? categoryPreset.description
+            : description,
+        goal: !goal.trim() || goal === lastCategoryPresetRef.current?.goal ? categoryPreset.goal : goal,
+        selectedTemplateID: null,
+      },
+    });
+    setCompletionMode("manual");
+    lastCategoryPresetRef.current = categoryPreset;
+  }, [categoryPreset]);
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3541,6 +3578,19 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    const scopeTargets = scopeTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const excludedTargets = excludedTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (categoryPreset && scopeTargets.length === 0) {
+      toast.error("Informe pelo menos um alvo autorizado para esta categoria");
+      return;
+    }
+    for (const slot of ["A", "B"] as const) {
+      const account = testAccounts[slot];
+      if (account.mode !== "none" && (!account.username.trim() || (account.mode === "existing" && !account.password))) {
+        toast.error(`Informe o usuário e, para conta existente, a senha da conta ${slot}`);
+        return;
+      }
+    }
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3550,6 +3600,13 @@ function CreateTaskSheet({
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
+        scopeTargets,
+        excludedTargets,
+        scopeRestrictions: scopeRestrictions.trim(),
+        testAccounts: (["A", "B"] as const).flatMap((slot) => {
+          const account = testAccounts[slot];
+          return account.mode === "none" ? [] : [{ slot, mode: account.mode, username: account.username.trim(), password: account.password, role_name: account.role_name.trim(), organization: account.organization.trim() }];
+        }),
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
@@ -3562,6 +3619,7 @@ function CreateTaskSheet({
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
+        completionMode,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3575,7 +3633,17 @@ function CreateTaskSheet({
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
       toast.success(t("Task created"));
+      // dispatch(taskCreated) resets every reducer-managed field; reset Samuel's local-only fields alongside it.
       dispatch({ type: "taskCreated" });
+      setScopeTargetsText("");
+      setExcludedTargetsText("");
+      setScopeRestrictions("");
+      setTestAccounts({
+        A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+        B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
+      });
+      setCompletionMode("automatic");
+      lastCategoryPresetRef.current = null;
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
@@ -3619,6 +3687,7 @@ function CreateTaskSheet({
                 dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
               }
               onApply={(template) => {
+                lastCategoryPresetRef.current = null;
                 dispatch({
                   type: "templateApplied",
                   template: {
@@ -3654,7 +3723,88 @@ function CreateTaskSheet({
                   "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
                 )}
               </FieldDescription>
+              {categoryPreset && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-fit"
+                  onClick={() => {
+                    // description/goal/selectedTemplateID are reducer-managed; completionMode is local to this component.
+                    dispatch({
+                      type: "formFieldChanged",
+                      patch: { description: categoryPreset.description, goal: categoryPreset.goal, selectedTemplateID: null },
+                    });
+                    setCompletionMode("manual");
+                    lastCategoryPresetRef.current = categoryPreset;
+                  }}
+                >
+                  Restaurar descrição e objetivo da categoria
+                </Button>
+              )}
             </Field>
+            <div className="grid gap-2">
+              <Label htmlFor="scope-targets">Alvos autorizados{categoryPreset ? " (obrigatório)" : " (opcional)"}</Label>
+              <Textarea
+                id="scope-targets"
+                className="min-h-28 font-mono text-sm"
+                placeholder={"example.com\n*.example.com\napi.example.com\n192.0.2.10\n198.51.100.0/24"}
+                value={scopeTargetsText}
+                onChange={(e) => setScopeTargetsText(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">Um alvo por linha: domínio exato, *.domínio, IP, CIDR ou URL. URLs são tratadas pelo host. Os alvos entram no escopo e nas regras de liberação da tarefa.</p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="excluded-targets">Alvos fora de escopo</Label>
+              <Textarea
+                id="excluded-targets"
+                className="min-h-24 font-mono text-sm"
+                placeholder={"admin.example.com\n*.terceiros.example.com\n192.0.2.20"}
+                value={excludedTargetsText}
+                onChange={(e) => setExcludedTargetsText(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">Um alvo por linha. As exclusões viram regras de bloqueio e prevalecem sobre os alvos autorizados.</p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="scope-restrictions">Regras e restrições do programa</Label>
+              <Textarea
+                id="scope-restrictions"
+                className="min-h-20"
+                placeholder="Ex.: limite de requisições, horários, técnicas proibidas, contas de teste e contatos autorizados"
+                value={scopeRestrictions}
+                onChange={(e) => setScopeRestrictions(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-3 rounded-md border p-4">
+              <div>
+                <p className="text-sm font-medium">Contas próprias de teste (opcional)</p>
+                <p className="text-muted-foreground text-xs">Deixe as duas como “Sem conta” para testar sem login. Se escolher criação, o agente tentará o cadastro no alvo autorizado; verificações como e-mail ou CAPTCHA podem exigir intervenção.</p>
+              </div>
+              {(["A", "B"] as const).map((slot) => {
+                const account = testAccounts[slot];
+                const update = (patch: Partial<typeof account>) => setTestAccounts((current) => ({ ...current, [slot]: { ...current[slot], ...patch } }));
+                return (
+                  <div key={slot} className="grid gap-2 rounded-md border p-3">
+                    <Label htmlFor={`test-account-${slot}`}>Conta {slot}</Label>
+                    <select id={`test-account-${slot}`} className="bg-background rounded-md border px-3 py-2 text-sm" value={account.mode} onChange={(event) => update({ mode: event.target.value as typeof account.mode })}>
+                      <option value="none">Sem conta</option>
+                      <option value="existing">Usar conta própria existente</option>
+                      <option value="create">Tentar criar conta de teste</option>
+                    </select>
+                    {account.mode !== "none" && (
+                      <div className="grid gap-2">
+                        <Input aria-label={`Usuário ou e-mail da conta ${slot}`} autoComplete="off" placeholder="Usuário ou e-mail" value={account.username} onChange={(event) => update({ username: event.target.value })} />
+                        <Input aria-label={`Senha da conta ${slot}`} type="password" autoComplete="new-password" placeholder={account.mode === "create" ? "Senha (vazia = gerar automaticamente)" : "Senha"} value={account.password} onChange={(event) => update({ password: event.target.value })} />
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <Input aria-label={`Papel da conta ${slot}`} placeholder="Papel (opcional)" value={account.role_name} onChange={(event) => update({ role_name: event.target.value })} />
+                          <Input aria-label={`Organização da conta ${slot}`} placeholder="Organização (opcional)" value={account.organization} onChange={(event) => update({ organization: event.target.value })} />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="description">{t("Description")}</Label>
               <Textarea
@@ -4008,6 +4158,17 @@ function CreateTaskSheet({
                       "On by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
                     )}
                   </p>
+                </div>
+                <div className="grid gap-2">
+                  <label htmlFor="completion-manual" className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      id="completion-manual"
+                      checked={completionMode === "manual"}
+                      onCheckedChange={(v) => setCompletionMode(v ? "manual" : "automatic")}
+                    />
+                    Encerramento manual da tarefa
+                  </label>
+                  <p className="text-muted-foreground text-xs">Use em pesquisas abertas, como encontrar o máximo possível de falhas. As metas comprovadas não encerrarão a tarefa automaticamente.</p>
                 </div>
               </CollapsibleContent>
             </Collapsible>

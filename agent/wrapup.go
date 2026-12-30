@@ -81,11 +81,11 @@ var wrapupTurnDefaults = map[string]int{
 
 const genericWrapupTurns = 10
 
-const plannerWrapUpDefault = "Your turn budget for THIS planning round is about to run out — note that only [this round] ends; the system will wake you again as the situation changes to keep planning, the task is not terminated, and you don't need to converge the whole plan here. Land the conclusions this round has already figured out — don't let this round go to waste — but [don't force intents just for the wrap-up] (0 intents this round is still a perfectly normal outcome): (1) if you've identified exploration directions [due for dispatch now], submit them with one add_intent batch call (don't sit on ones you've figured out); (2) for goals proven met by some finding/fact, call prove_goal to mark met (don't miss any); (3) if you've identified a serial exploit chain needing steps, record it with TodoWrite so you can continue dispatching at the next wake. Finish the round directly when done; no summary text needed."
+const plannerWrapUpDefault = "O limite desta rodada de planejamento está próximo. A tarefa continuará depois. Registre decisões já tomadas: envie com add_intent as direções prontas para execução, marque com prove_goal os objetivos comprovados e anote no TodoWrite as etapas de cadeias que dependem de resultados futuros. Não invente intenções apenas para preencher a rodada. Depois encerre sem texto de resumo."
 
-const mainAgentWrapUpDefault = "Your turn budget is about to run out and this interaction is about to end. Do not start any new exploration/operation. Please summarize for the user **in a single standalone sentence of plain text**: current progress, key conclusions, and the suggested next step."
+const mainAgentWrapUpDefault = "O limite desta interação está próximo. Não inicie novas ações. Resuma em uma frase de texto puro, em português do Brasil, o andamento, a conclusão principal e o próximo passo recomendado."
 
-const genericWrapUpDefault = "You are about to be terminated because your budget is exhausted. First write back completed-but-unpersisted results, then summarize **in a single standalone sentence of plain text** what you did and which key conclusions you reached (this sentence is shown as this run's result)."
+const genericWrapUpDefault = "A execução está terminando. Registre resultados já obtidos e ainda não salvos. Depois resuma em uma frase de texto puro, em português do Brasil, o que foi feito e a conclusão principal."
 
 // WrapupDefault returns the built-in default wrap-up prompt for an agent key —
 // used by the admin UI as the "restore default" value and empty-field placeholder.
@@ -189,9 +189,9 @@ var taskTimeoutWrapupDefaults = map[string]string{
 	"planner": plannerTaskTimeoutDefault,
 }
 
-const workerTaskTimeoutDefault = "**The entire task has reached its timeout limit and is about to end** (not your run's budget — the whole engagement is out of time). This is the last chance: (1) write back [ALL] content you've identified but not yet persisted — new assets with insert_assets, exploration conclusions/facts with record_fact, confirmed findings with report_finding; (2) do not start any new commands/probes; (3) **finally, in a single standalone sentence of plain text** summarize your key conclusions on this intent."
+const workerTaskTimeoutDefault = "O tempo total da tarefa acabou. Registre tudo que já foi observado: ativos com insert_assets, fatos com record_fact e vulnerabilidades confirmadas com report_finding. Não inicie novos comandos ou testes. Por último, resuma a conclusão em uma frase de texto puro, em português do Brasil."
 
-const plannerTaskTimeoutDefault = "**The entire task has reached its timeout limit and is about to end** (not this round — the whole task terminates). Based on the current [full] set of facts and findings, make the final goal judgment: for goals proven met by evidence, call prove_goal to mark met (don't miss any). **Do not generate any new intents** (any intent dispatched now won't be executed). Conclude once judged; no summary text needed."
+const plannerTaskTimeoutDefault = "O tempo total da tarefa acabou. Avalie os objetivos com base em todos os fatos e descobertas. Marque com prove_goal os objetivos comprovados. Não crie novas intenções. Depois encerre sem texto de resumo."
 
 // TaskTimeoutWrapupDefault returns an agent's built-in default task-timeout wrap-up
 // prompt (for the admin placeholder / restore-default).

@@ -49,12 +49,14 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	tools = append(tools, s.versionIntelTools()...)
+	tools = append(tools, s.taskSpecialistTools()...)
 	if agent.SandboxContextMissing(ctx) {
 		return tools, nil
 	}
 	custom, err := s.customTools()
 	if err != nil {
-		log.Printf("[custom-tool] load failed: %v", err)
+		log.Printf("[custom-tool] falha ao carregar: %v", err)
 		return tools, nil
 	}
 	tools = append(tools, custom...)
@@ -627,6 +629,8 @@ func (s *Server) seedOrchestrationTools() {
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
+	s.seedVersionIntelTools()
+	s.seedTaskSpecialistTools()
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()
@@ -804,7 +808,7 @@ func (s *Server) unbindGoalMetDefault() {
 		return
 	}
 	if err := s.m.pg.RemoveAgentFromTool("planner", "goal_met"); err != nil {
-		log.Printf("[tools] failed to unbind goal_met from planner: %v", err)
+		log.Printf("[tools] falha ao desvincular planner de goal_met: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -834,10 +838,10 @@ func (s *Server) reseedGoalsPrompt() {
 		return
 	}
 	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh goals prompt to the new default: %v", err)
+		log.Printf("[prompts] falha ao atualizar prompt de goals para o novo padrão: %v", err)
 		return
 	}
-	log.Printf("[prompts] goals prompt: appended a new default version (adds the extract-constraints step, one-time)")
+	log.Printf("[prompts] prompt de goals teve nova versão padrão anexada (incluindo etapa de restrição de operações de extração, única vez)")
 }
 
 // reseedMainAgentPrompt refreshes the mainagent prompt to [the current code default] — the default body gained the guidance "after all goals are
@@ -864,10 +868,10 @@ func (s *Server) reseedMainAgentPrompt() {
 		return
 	}
 	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh mainagent prompt to the new default: %v", err)
+		log.Printf("[prompts] falha ao atualizar prompt do mainagent para o novo padrão: %v", err)
 		return
 	}
-	log.Printf("[prompts] mainagent prompt: appended a new default version (orchestration-only rules, one-time)")
+	log.Printf("[prompts] prompt do mainagent teve nova versão padrão anexada (incluindo pergunta de acompanhamento para criar metas após atingir o objetivo, única vez)")
 }
 
 // reseedAutoPrompt refreshes the Auto agent prompt to the hardened orchestration
@@ -890,10 +894,10 @@ func (s *Server) reseedAutoPrompt() {
 		return
 	}
 	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh auto prompt to the new default: %v", err)
+		log.Printf("[prompts] falha ao atualizar prompt do auto para o novo padrão: %v", err)
 		return
 	}
-	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
+	log.Printf("[prompts] prompt do auto teve nova versão padrão anexada (regras de despacho explícitas, única vez)")
 }
 
 // promptReseedStore is the subset of *db.DB used by the default-prompt
@@ -972,11 +976,11 @@ func (s *Server) reseedWorkerPrompt() {
 // "read only when auto-binding is enabled", with the default-off config the reporter would not pass evidence_version,
 // SetFindingReportVersionByNodeID would then write -1 with legacy semantics, and the vulnerability details and Markdown export
 // would be stuck on "evidence changed, report needs updating" forever, with no UI entry able to clear it.
-const reporterToolCallMessage = "A vulnerability was just registered via report_finding. Read finding_id (the standalone vulnerability record ID) and finding_node_id (the exploration node ID) from the returned JSON, " +
-	"then read the current evidence list and its version with get_finding_traffic(finding_id) first (an empty list is normal — write the report as usual); " +
-	"if your run instructions enable auto-binding, verify and associate this vulnerability's traffic before reading. Use finding_node_id for node details." +
-	"Finally call update_finding_report(finding_id=finding_node_id, report, evidence_version=the version actually read) to save; " +
-	"evidence_version must be passed, or the report will be permanently marked as needing an update. Do not mix up the two kinds of id."
+const reporterToolCallMessage = "Uma vulnerabilidade acaba de ser registrada por report_finding. Leia no JSON retornado finding_id (ID do registro) e finding_node_id (ID do nó de exploração). " +
+	"Use get_finding_traffic(finding_id) para ler a lista e a version das evidências; uma lista vazia é normal e não impede o relatório. " +
+	"Se o vínculo automático estiver ativo, confira e associe o tráfego real antes da leitura. Use finding_node_id para detalhes do nó. " +
+	"Salve com update_finding_report(finding_id=finding_node_id, report, evidence_version=versão_lida). " +
+	"evidence_version é obrigatório para evitar que o relatório fique marcado como desatualizado. Não misture os dois IDs."
 
 // Legacy trigger message (0.3.8 and earlier). Only records still matching it verbatim are migrated/overwritten; user-modified ones stay as-is.
 const reporterToolCallMessageV1 = "A vulnerability was just registered via report_finding. Take finding_id out of the trigger context" +
@@ -995,7 +999,7 @@ func (s *Server) upgradeReporterTriggerMessage() {
 	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt once
 	triggers, err := s.m.pg.ListTriggersFor("reporter")
 	if err != nil {
-		log.Printf("[reporter] failed to read triggers: %v", err)
+		log.Printf("[reporter] falha ao ler gatilho: %v", err)
 		return
 	}
 	for _, t := range triggers {
@@ -1004,12 +1008,20 @@ func (s *Server) upgradeReporterTriggerMessage() {
 		}
 		t.ToolCallMessage = reporterToolCallMessage
 		if err := s.m.pg.UpdateTrigger(t); err != nil {
-			log.Printf("[reporter] failed to upgrade trigger message: %v", err)
+			log.Printf("[reporter] falha ao atualizar mensagem de gatilho: %v", err)
 			return
 		}
-		log.Printf("[reporter] trigger message upgraded to read and return evidence_version")
+		log.Printf("[reporter] mensagem de gatilho atualizada para ler e retornar evidence_version")
 	}
 }
+
+// reporterAgentName / reporterAgentDescription are display-only labels for the
+// seeded reporter agent, localized to PT-BR. They are rendered only in the
+// system/agents UI (server_mgmt.go) and never feed a prompt or agent selection
+// (reporter is referenced by its key "reporter"). The agent's prompt and the
+// injected trigger message are model input and handled separately.
+const reporterAgentName = "Redação de relatório"
+const reporterAgentDescription = "Redige o relatório de uma vulnerabilidade confirmada com base nas evidências e no histórico da execução."
 
 // seedReporterAgent presets a "report writer" custom agent (builtin=false, editable/deletable in the UI):
 // it binds update_finding_report + the task-query tools and carries a trigger that fires "whenever report_finding is called"
@@ -1025,20 +1037,19 @@ func (s *Server) seedReporterAgent() {
 	if exist, _ := s.m.pg.GetAgentByKey("reporter"); exist != nil {
 		return // key already taken (user created it) — do not overwrite
 	}
-	a, err := s.m.pg.CreateAgent("reporter", "Report writer",
-		"Detailed vulnerability report writing: triggers automatically when a vulnerability is found, fetches evidence and execution traces, then writes a Markdown report and writes it back.")
+	a, err := s.m.pg.CreateAgent("reporter", reporterAgentName, reporterAgentDescription)
 	if err != nil {
-		log.Printf("[reporter] failed to create agent: %v", err)
+		log.Printf("[reporter] falha ao criar agent: %v", err)
 		return
 	}
-	if err := s.m.pg.SeedPromptIfEmpty(a.ID, agent.ReporterDefaultPrompt); err != nil {
-		log.Printf("[reporter] seed prompt failed: %v", err)
+	if err := s.m.pg.SeedPromptIfEmpty(a.ID, agent.PortuguesePromptSeeds()["reporter"]); err != nil {
+		log.Printf("[reporter] falha ao semear prompt: %v", err)
 	}
 	// Trigger run policy: parallel + none — one report per vulnerability, several findings concurrently each writing its own.
 	// merge must be none: otherwise (default all) a wave of findings merges into one run and parallelism is pointless.
 	// maxParallel=5: at most 5 report sessions at once, avoiding a burst of too many LLM calls.
 	if err := s.m.pg.SetAgentTriggerBehavior("reporter", "parallel", "none", 5); err != nil {
-		log.Printf("[reporter] failed to set trigger run policy: %v", err)
+		log.Printf("[reporter] falha ao definir política de execução do gatilho: %v", err)
 	}
 	// Bind the tools it needs: report writing + reading evidence/execution traces/situation.
 	if err := s.m.pg.AddAgentToToolBinding("reporter", []string{
@@ -1046,7 +1057,7 @@ func (s *Server) seedReporterAgent() {
 		"get_task_worker_trace", "list_task_worker_traces", "search_task_worker_traces",
 		"get_task_graph",
 	}); err != nil {
-		log.Printf("[reporter] failed to bind tools: %v", err)
+		log.Printf("[reporter] falha ao vincular ferramenta: %v", err)
 	}
 	// Trigger: fires whenever report_finding is called (the tool returns "finding recorded: <id>" carrying the finding_id,
 	// and the task id is also in the trigger message).
@@ -1057,7 +1068,7 @@ func (s *Server) seedReporterAgent() {
 		ToolNames:       []string{"report_finding"},
 		ToolCallMessage: reporterToolCallMessage,
 	}); err != nil {
-		log.Printf("[reporter] failed to create trigger: %v", err)
+		log.Printf("[reporter] falha ao criar gatilho: %v", err)
 	}
 	log.Printf("[reporter] seeded the 'report writer' agent + finding trigger")
 }
@@ -1070,7 +1081,7 @@ func (s *Server) seedAutoReportFindingBinding() {
 		return
 	}
 	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"report_finding"}); err != nil {
-		log.Printf("[auto] report_finding default binding failed: %v", err)
+		log.Printf("[auto] falha na vinculação padrão de report_finding: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1086,7 +1097,7 @@ func (s *Server) seedPlannerDefaultBindings() {
 		return
 	}
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"report_finding"}); err != nil {
-		log.Printf("[planner] report_finding default binding failed: %v", err)
+		log.Printf("[planner] falha na vinculação padrão de report_finding: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1103,7 +1114,7 @@ func (s *Server) seedPlannerListAssetsBinding() {
 		return
 	}
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
-		log.Printf("[planner] list_assets default binding failed: %v", err)
+		log.Printf("[planner] falha na vinculação padrão de list_assets: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1121,11 +1132,11 @@ func (s *Server) seedCompanyScopeRebind() {
 		return
 	}
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"add_company_scope"}); err != nil {
-		log.Printf("[planner] add_company_scope default binding failed: %v", err)
+		log.Printf("[planner] falha na vinculação padrão de add_company_scope: %v", err)
 		return
 	}
 	if err := s.m.pg.RemoveAgentFromTool("worker", "add_company_scope"); err != nil {
-		log.Printf("[worker] failed to unbind add_company_scope: %v", err)
+		log.Printf("[worker] falha ao desvincular add_company_scope: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1152,7 +1163,7 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 		"list_facts", "list_companies", "list_worker_traces",
 	} {
 		if err := s.m.pg.RemoveAgentFromTool("worker", k); err != nil {
-			log.Printf("[worker] failed to unbind %s from worker: %v", k, err)
+			log.Printf("[worker] falha ao desvincular %s do worker: %v", k, err)
 			return // on error the flag is not set; retried on next startup
 		}
 	}
@@ -1212,7 +1223,7 @@ func (s *Server) seedWorkerReadbackRebind() {
 	if err := s.m.pg.AddAgentToToolBinding("worker", []string{
 		"search_all_worker_traces", "get_worker_trace", "node_detail",
 	}); err != nil {
-		log.Printf("[worker] failed to re-bind look-back/detail tools: %v", err)
+		log.Printf("[worker] falha ao vincular novamente as ferramentas de revisão/detalhes: %v", err)
 		return // on error the flag is not set; retried on next startup
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1236,7 +1247,7 @@ func (s *Server) seedAutoDefaultBindings() {
 	// manages company scopes, and adds goals/constraints to existing tasks.
 	keys = append(keys, "insert_assets", "add_company_scope", "list_assets", "set_goals", "set_constraints")
 	if err := s.m.pg.AddAgentToToolBinding("auto", keys); err != nil {
-		log.Printf("[auto] default binding failed: %v", err)
+		log.Printf("[auto] falha na vinculação padrão: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
@@ -1251,7 +1262,7 @@ func (s *Server) seedAutoGoalConstraintBindings() {
 		return
 	}
 	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"set_goals", "set_constraints"}); err != nil {
-		log.Printf("[auto] set_goals/set_constraints default binding failed: %v", err)
+		log.Printf("[auto] falha na vinculação padrão de set_goals/set_constraints: %v", err)
 		return
 	}
 	refresh := map[string]bool{"set_goals": true, "set_constraints": true}

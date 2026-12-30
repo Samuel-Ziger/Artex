@@ -99,3 +99,4 @@ require (
 )
 
 replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.15
+require github.com/pandatix/go-cvss v0.6.4
