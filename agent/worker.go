@@ -428,9 +428,9 @@ func artifactSpec(dir string) string {
 	dir = promptWorkDir(dir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; o caminho absoluto acima é o caminho do contêiner, apenas para comandos de shell"
+		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Arquivos intermediários**: grave todos os artefatos intermediários — scripts, payloads, respostas capturadas e dados temporários — no diretório de trabalho desta tarefa " + dir + " (é o seu diretório de trabalho atual; use caminhos relativos para comandos de shell e ferramentas de arquivo" + containerNote + "). Não grave em /tmp, não use outros caminhos absolutos e não invente caminhos sob /app."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
 }
 
 // workerArtifactSpec is the worker's section [C]: its per-intent run dir is
@@ -440,9 +440,9 @@ func workerArtifactSpec(runDir string) string {
 	dir := promptWorkDir(runDir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; o caminho absoluto acima é o caminho do contêiner, apenas para comandos de shell"
+		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Arquivos intermediários**: grave todos os artefatos intermediários — scripts, payloads, respostas capturadas e dados temporários — no diretório dedicado desta intenção " + dir + " (já criado automaticamente e definido como seu diretório de trabalho atual; basta usar caminhos relativos, sem mkdir manual" + containerNote + "). Não grave em /tmp, não use outros caminhos absolutos e não invente caminhos sob /app." + workerSharedDirRule
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**." + workerSharedDirRule
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.

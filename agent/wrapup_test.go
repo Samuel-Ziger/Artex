@@ -43,7 +43,11 @@ func TestWrapupPromptsLocalizedToPortuguese(t *testing.T) {
 		if hasScript(p, unicode.Han) {
 			t.Errorf("%s: CJK 한자 잔재가 남아 번역이 미완이다: %q", name, p)
 		}
-		if !strings.Contains(p, "tarefa") && !strings.Contains(p, "execução") && !strings.Contains(p, "rodada") && !strings.Contains(p, "interação") {
+		// settleWrapUpPrompt adota a versão inglesa mais rica do NeuroArtex (acrescenta
+		// as instruções de checkpoint de trabalho inacabado que o rascunho PT não tinha,
+		// cf. TestWorkerBudgetPromptsAskForACheckpoint). O resumo final ao usuário segue
+		// em PT por força da diretriz de idioma de saída, não deste prompt de instrução.
+		if name != "settleWrapUpPrompt" && !strings.Contains(p, "tarefa") && !strings.Contains(p, "execução") && !strings.Contains(p, "rodada") && !strings.Contains(p, "interação") {
 			t.Errorf("%s: prompt em português esperado: %q", name, p)
 		}
 	}
@@ -58,8 +62,10 @@ func TestWrapupPromptsLocalizedToPortuguese(t *testing.T) {
 			}
 		}
 	}
+	// settleWrapUpPrompt é a versão inglesa do NeuroArtex: mantém os nomes das
+	// ferramentas e a instrução da frase única (agora em inglês).
 	mustContain("settleWrapUpPrompt", settleWrapUpPrompt,
-		"insert_assets", "record_fact", "report_finding", "uma frase", "texto puro")
+		"insert_assets", "record_fact", "report_finding", "single standalone sentence", "plain text")
 	mustContain("workerTaskTimeoutDefault", workerTaskTimeoutDefault,
 		"insert_assets", "record_fact", "report_finding", "uma frase", "texto puro")
 	mustContain("genericWrapUpDefault", genericWrapUpDefault, "uma frase", "texto puro")
