@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BaaRai/NeuroArtex/agent"
+	"github.com/BaaRai/NeuroArtex/chatgptplan"
 	"github.com/BaaRai/NeuroArtex/config"
 	"github.com/BaaRai/NeuroArtex/archivestore"
 	"github.com/BaaRai/NeuroArtex/cvss"
@@ -151,6 +152,10 @@ type Server struct {
 	llmReloadMu sync.Mutex // serializes configuration reads through global publication
 
 	cfgMu     sync.Mutex
+	// chatGPTPlan owns the local Sign in with ChatGPT session (Samuel). Refresh
+	// tokens persist to keyDir; callers receive only short-lived access tokens.
+	chatGPTPlan    *chatgptplan.Manager
+	chatGPTPlanErr string
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
 	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
@@ -303,6 +308,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := m.pg.RecoverTaskSpecialistDispatches(); err != nil {
 			log.Printf("[specialists] falha ao recuperar despachos: %v", err)
 		}
+	}
+	// Sign in with ChatGPT (Samuel): carrega a sessao OAuth local persistida, se houver.
+	chatGPTTokenPath := strings.TrimSpace(os.Getenv("ARTEX_CHATGPT_AUTH_FILE"))
+	if chatGPTTokenPath == "" {
+		chatGPTTokenPath = filepath.Join(keyDir, "chatgpt-plan-auth.json")
+	}
+	if plan, planErr := chatgptplan.New(chatGPTTokenPath); planErr != nil {
+		s.chatGPTPlanErr = planErr.Error()
+		log.Printf("[chatgpt-plan] initialization failed: %v", planErr)
+	} else {
+		s.chatGPTPlan = plan
 	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
@@ -665,6 +681,15 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
 	cfg, ok := configFromProfile(p)
 	s.applyProfileRetry(&cfg, p)
+	// Sign in with ChatGPT (Samuel): injeta o token rotativo e forca streaming
+	// keyless; sem conta conectada o perfil nao fica utilizavel.
+	if cfg.ChatGPTPlan {
+		if s.chatGPTPlan == nil || !s.chatGPTPlan.Status().Connected {
+			return cfg, false
+		}
+		cfg.TokenSource = s.chatGPTPlan
+		cfg.Stream, cfg.MaxTokens = true, 0
+	}
 	return cfg, ok
 }
 
@@ -1189,6 +1214,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	// Sign in with ChatGPT (Samuel): callback publico (redirect OAuth); o resto sob JWT.
+	s.handle(mux, "GET /api/auth/chatgpt-plan/callback", perm.Public, s.chatGPTPlanCallback)
+	s.handle(mux, "GET /api/chatgpt-plan/status", perm.Authenticated, s.chatGPTPlanStatus)
+	s.handle(mux, "POST /api/chatgpt-plan/connect", perm.Authenticated, s.chatGPTPlanConnect)
+	s.handle(mux, "GET /api/chatgpt-plan/models", perm.Authenticated, s.chatGPTPlanModels)
+	s.handle(mux, "DELETE /api/chatgpt-plan", perm.Authenticated, s.chatGPTPlanDisconnect)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -2056,6 +2087,14 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		s.cfgMu.Unlock()
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if cfg.ChatGPTPlan {
+		if s.chatGPTPlan == nil || !s.chatGPTPlan.Status().Connected {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Conecte uma conta ChatGPT antes de usar este perfil"})
+			return
+		}
+		cfg.TokenSource = s.chatGPTPlan
+		cfg.Stream = true
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
@@ -2204,6 +2243,13 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if cfg.ChatGPTPlan {
+		if s.chatGPTPlan == nil || !s.chatGPTPlan.Status().Connected {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Conecte uma conta ChatGPT antes de testar este perfil"})
+			return
+		}
+		cfg.TokenSource = s.chatGPTPlan
+	}
 	// mirror production: send the SAME thinking params so a provider that rejects the
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType
@@ -2417,6 +2463,10 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// CompletionMode: "manual" mantem tarefas exploratorias abertas (Samuel). Omitido = automatic.
+	CompletionMode string `json:"completion_mode,omitempty"`
+	// TestAccounts: contas de teste A/B cifradas no cofre da tarefa (Samuel #3), usadas so por task_account_http.
+	TestAccounts []taskTestAccountReq `json:"test_accounts,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2505,6 +2555,23 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			Source: "user", Note: c.Note,
 		})
 	}
+	// Contas de teste A/B (Samuel #3): cifra no cofre da tarefa antes de criar.
+	testAccounts, err := s.encryptTaskTestAccounts(req.TestAccounts)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(req.TestAccounts) > 0 {
+		var modes []string
+		for _, account := range req.TestAccounts {
+			label := "existente"
+			if account.Mode == "create" {
+				label = "tentar criar"
+			}
+			modes = append(modes, account.Slot+" ("+label+")")
+		}
+		req.Description += "\n\nContas proprias de teste opcionais: " + strings.Join(modes, ", ") + ". As credenciais ficam no cofre da tarefa e sao usadas apenas por task_account_http. Nunca peca ou registre senhas no grafo."
+	}
 	ctx := r.Context()
 	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
 		var cancel context.CancelFunc
@@ -2534,6 +2601,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageRiskClasses: req.CoverageRiskClasses,
 		InterceptRules:      interceptRules,
 		Credentials:         credentials,
+		CompletionMode:      req.CompletionMode,
+		TestAccounts:        testAccounts,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,

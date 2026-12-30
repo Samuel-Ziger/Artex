@@ -3245,9 +3245,21 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "chatgpt-plan" {
-		// NOTE(merge): login por plano ChatGPT (chatgptplan/s.chatGPTPlan) removido na
-		// linhagem BaaRai/Neuro; ainda nao religado nesta build mesclada.
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "login por plano ChatGPT indisponivel nesta build (a religar)"})
+		// Sign in with ChatGPT (Samuel): lista modelos via a sessao OAuth local.
+		if s.chatGPTPlan == nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": s.chatGPTPlanErr})
+			return
+		}
+		models, err := s.chatGPTPlan.Models(r.Context())
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		ids := make([]string, 0, len(models))
+		for _, model := range models {
+			ids = append(ids, model.Slug)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "models": ids})
 		return
 	}
 	var storedProfile *db.LLMProfile

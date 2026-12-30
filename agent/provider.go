@@ -10,6 +10,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -211,7 +212,14 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool {
+	// Perfis keyless: Ollama (chave placeholder) e os transports locais/plano que
+	// carregam a propria auth (Codex CLI, Claude CLI, Sign in with ChatGPT).
+	if c.Format == FormatOllama || c.ChatGPTPlan || c.CodexCLI || c.ClaudeCLI {
+		return false
+	}
+	return true
+}
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -421,6 +429,14 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "chatgpt-plan":
+		c.Format = llm.FormatOpenAIResponses
+		c.BaseURL = "https://api.openai.com/v1"
+		c.ChatGPTPlan = true
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = "gpt-6.1-sol"
+		}
 	case "codex-cli":
 		c.CodexCLI = true
 		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
@@ -576,6 +592,15 @@ func (c Config) NewProvider() (llm.Provider, error) {
 			return nil, errors.New("extra arguments require the OpenAI Responses format")
 		}
 		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
+	}
+	if c.ChatGPTPlan {
+		// Plan-backed access (Sign in with ChatGPT) assina cada request com um
+		// bearer rotativo e adapta o corpo ao contrato Responses que o endpoint
+		// do plano aceita. Fica por fora dos demais transports.
+		if c.TokenSource == nil {
+			return nil, errors.New("chatgpt plan: no connected ChatGPT account")
+		}
+		client.Transport = chatGPTPlanTransport{base: client.Transport, tokens: c.TokenSource}
 	}
 	lc := llm.Config{
 		Format:     wireFormat,
@@ -771,6 +796,190 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 		resp.Status = "402 Payment Required"
 	}
 	return resp, nil
+}
+
+type chatGPTPlanTransport struct {
+	base   http.RoundTripper
+	tokens BearerTokenSource
+}
+
+func (t chatGPTPlanTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := t.tokens.AccessToken(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, fmt.Errorf("chatgpt plan: read Responses request: %w", err)
+	}
+	_ = req.Body.Close()
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("chatgpt plan: decode Responses request: %w", err)
+	}
+
+	// Plan-backed inference is streaming and stateless. max_output_tokens and
+	// temperature are intentionally absent: this OAuth profile currently rejects
+	// those ordinary API fields.
+	payload["stream"] = true
+	payload["store"] = false
+	for _, field := range []string{
+		"background", "conversation", "max_output_tokens", "max_tool_calls",
+		"metadata", "moderation", "multi_agent", "previous_response_id", "prompt",
+		"prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs",
+		"top_p", "truncation", "user",
+	} {
+		delete(payload, field)
+	}
+
+	// Direct plan access accepts function tools as an additional_tools developer
+	// input item instead of the public API's top-level tools field.
+	if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
+		input, _ := payload["input"].([]any)
+		additionalTools := map[string]any{
+			"type":  "additional_tools",
+			"role":  "developer",
+			"tools": tools,
+		}
+		payload["input"] = append([]any{additionalTools}, input...)
+	}
+	delete(payload, "tools")
+
+	body, err = json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("chatgpt plan: encode Responses request: %w", err)
+	}
+	clone := req.Clone(req.Context())
+	clone.Header = req.Header.Clone()
+	clone.Header.Set("Authorization", "Bearer "+token)
+	clone.Header.Set("Content-Type", "application/json")
+	clone.Body = io.NopCloser(bytes.NewReader(body))
+	clone.ContentLength = int64(len(body))
+	clone.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
+	resp, err := t.base.RoundTrip(clone)
+	if err == nil && resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		resp.Body = newCompletedSSEBody(resp.Body)
+	}
+	return resp, err
+}
+
+// completedSSEBody enforces the plan endpoint's terminal-event contract. Norma's
+// generic Responses adapter historically treats response.incomplete like a
+// normal end turn and accepts a bare EOF; for plan-backed access only an explicit
+// response.completed is success. Frames remain streaming (one SSE event buffered
+// at a time), while incomplete/bare-EOF become ordinary response.failed events.
+type completedSSEBody struct {
+	source       io.ReadCloser
+	reader       *bufio.Reader
+	pending      []byte
+	sourceEOF    bool
+	terminalSeen bool
+}
+
+func newCompletedSSEBody(source io.ReadCloser) *completedSSEBody {
+	return &completedSSEBody{source: source, reader: bufio.NewReader(source)}
+}
+
+func (b *completedSSEBody) Read(p []byte) (int, error) {
+	for len(b.pending) == 0 {
+		if b.sourceEOF {
+			if b.terminalSeen {
+				return 0, io.EOF
+			}
+			b.terminalSeen = true
+			b.pending = failedSSEFrame("stream ended before response.completed")
+			break
+		}
+		frame, eof, err := b.readFrame()
+		if err != nil {
+			return 0, err
+		}
+		b.sourceEOF = eof
+		if len(frame) == 0 {
+			continue
+		}
+		b.pending = b.validateFrame(frame)
+	}
+	n := copy(p, b.pending)
+	b.pending = b.pending[n:]
+	return n, nil
+}
+
+func (b *completedSSEBody) Close() error { return b.source.Close() }
+
+func (b *completedSSEBody) readFrame() ([]byte, bool, error) {
+	var frame bytes.Buffer
+	for {
+		line, err := b.reader.ReadString('\n')
+		frame.WriteString(line)
+		if line == "\n" || line == "\r\n" {
+			return frame.Bytes(), false, nil
+		}
+		if err == io.EOF {
+			return frame.Bytes(), true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+}
+
+func (b *completedSSEBody) validateFrame(frame []byte) []byte {
+	event := ""
+	data := ""
+	for _, line := range strings.Split(string(frame), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			if data != "" {
+				data += "\n"
+			}
+			data += strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+	}
+	var envelope struct {
+		Type              string `json:"type"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Response *struct {
+			IncompleteDetails *struct {
+				Reason string `json:"reason"`
+			} `json:"incomplete_details"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal([]byte(data), &envelope)
+	if event == "" {
+		event = envelope.Type
+	}
+	switch event {
+	case "response.completed":
+		b.terminalSeen = true
+	case "response.failed", "error":
+		b.terminalSeen = true
+	case "response.incomplete":
+		b.terminalSeen = true
+		reason := "response.incomplete"
+		if envelope.Response != nil && envelope.Response.IncompleteDetails != nil && envelope.Response.IncompleteDetails.Reason != "" {
+			reason += ": " + envelope.Response.IncompleteDetails.Reason
+		} else if envelope.IncompleteDetails != nil && envelope.IncompleteDetails.Reason != "" {
+			reason += ": " + envelope.IncompleteDetails.Reason
+		}
+		return failedSSEFrame(reason)
+	}
+	return frame
+}
+
+func failedSSEFrame(message string) []byte {
+	data, _ := json.Marshal(map[string]any{
+		"type":  "response.failed",
+		"error": map[string]any{"message": message},
+	})
+	return []byte("event: response.failed\ndata: " + string(data) + "\n\n")
 }
 
 // requestBodySnapshot copies an outgoing request body without consuming it.
