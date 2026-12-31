@@ -44,7 +44,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		headers, err := pg.TaskRequiredHeaders(taskID)
 		return len(headers) > 0, err
 	}, func(taskID int64) actool.CoreTool {
-		return scopenet.NewTaskWebFetch(pg, taskID)
+		return scopenet.NewTaskWebFetch(pg, taskID, agent.SandboxNeverPrefixesForTask)
+	})
+	agent.SetTaskURLBlockWebFetchCheck(func(taskID int64) (bool, error) {
+		return taskHasOpaqueURLRestriction(pg, taskID)
 	})
 	var taskBrowserProxy func(string) (*traffic.BrowserProxy, error)
 	for _, fn := range taskProxyFactory {
@@ -57,6 +60,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		ssrfGuidance := ssrfVerificationGuidance(pg)
 		// The run's identity for the shared browser's lease & profile isolation (sharedbrowser_guard.go).
 		browserRunInfo := agent.RunInfoFrom(ctx)
+		if browserRunInfo.TaskID <= 0 {
+			if sandboxRun, ok := agent.SandboxRunInfoFromContext(ctx); ok {
+				browserRunInfo.TaskID, _ = strconv.ParseInt(sandboxRun.TaskID, 10, 64)
+			}
+		}
 		browserHolder, browserLabel := browserRunHolder(browserRunInfo, agentKey)
 		usedSharedBrowser := false
 		var browserRevokes []func()
@@ -66,11 +74,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		var extra []actool.CoreTool
 		mandatoryHeaders := false
+		opaqueURLScope := false
 		if browserRunInfo.TaskID > 0 {
 			headers, headerErr := pg.TaskRequiredHeaders(browserRunInfo.TaskID)
 			mandatoryHeaders = headerErr != nil || len(headers) > 0
+			urlRestricted, urlErr := taskHasOpaqueURLRestriction(pg, browserRunInfo.TaskID)
+			opaqueURLScope = urlErr != nil || urlRestricted
 		}
-		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && !agent.SandboxRequired() && !mandatoryHeaders && agentKey != "mainagent" && agentKey != "auto" {
+		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && !agent.SandboxRequired() && !mandatoryHeaders && !opaqueURLScope && agentKey != "mainagent" && agentKey != "auto" {
 			if _, specialist := db.FindTaskSpecialist(agentKey); !specialist {
 				// Outside required sandbox mode, task runs use this fail-closed
 				// implementation instead of the SDK's direct proxy retry. Required
@@ -135,8 +146,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
 			for _, m := range all {
-				if mandatoryHeaders {
-					continue // arbitrary MCP traffic cannot guarantee mandatory HTTP headers
+				if mandatoryHeaders || opaqueURLScope {
+					continue // arbitrary MCP/browser traffic cannot enforce headers or URL paths
 				}
 				if !m.Enabled {
 					continue

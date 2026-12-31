@@ -344,6 +344,12 @@ func shouldFailover(ctx context.Context, err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	// Codex CLI reports a flagged prompt as plain stderr, without an HTTP status
+	// or the API's invalid_prompt code. This is a refusal of this request, so a
+	// different profile may serve it; it is not a reason to bench the profile.
+	if isContentPolicyRefusal(err) && statusOf(err) == 0 {
+		return true
+	}
 	// A soft content/safety refusal — one that is NOT one of the specific provider
 	// refusal codes handled by the 400 case below (isContentPolicyRefusal) — fails
 	// identically on every model, so it must not burn a backup key. The specific
@@ -399,10 +405,11 @@ func isContentPolicyRefusal(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	for _, code := range []string{
-		"cyber_policy",             // OpenAI offensive-security refusal
-		"content_policy_violation", // OpenAI moderation refusal
-		"invalid_prompt",           // OpenAI flagged-prompt refusal
-		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
+		"cyber_policy",                            // OpenAI offensive-security refusal
+		"content_policy_violation",                // OpenAI moderation refusal
+		"invalid_prompt",                          // OpenAI flagged-prompt refusal
+		"content_filter",                          // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
+		"invalid prompt: your prompt was flagged", // Codex CLI stderr, no HTTP status/code
 	} {
 		if strings.Contains(s, code) {
 			return true
@@ -410,6 +417,10 @@ func isContentPolicyRefusal(err error) bool {
 	}
 	return false
 }
+
+// IsContentPolicyRefusal lets the task router avoid retrying the same profile
+// after a prompt-specific refusal while still trying an independent backup.
+func IsContentPolicyRefusal(err error) bool { return isContentPolicyRefusal(err) }
 
 // EligibleForFailover exposes the same conservative classification to the
 // specialist scheduler. Callers must still check that no tools ran before retry.

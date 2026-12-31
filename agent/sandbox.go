@@ -302,6 +302,10 @@ type SandboxRunInfo struct {
 	PathAccessReviewCurrent func(context.Context, *sql.Tx, intercept.Decision) (bool, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// WebFetchOnlyHost identifies an operator-approved exact host accessible
+	// through inspected WebFetch while opaque worker egress remains denied by
+	// URL-path restrictions. It grants no network access to commands or MCPs.
+	WebFetchOnlyHost func(context.Context, string) (bool, error)
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
 	// or policy check, so a block rule saved mid-task applies to calls already
 	// in flight instead of waiting for a new run. An error means the rules
@@ -851,6 +855,24 @@ func sandboxNeverPrefixes(ctx context.Context, info SandboxRunInfo) ([]netip.Pre
 		out = appendUniquePrefix(out, pfx)
 	}
 	return out, ready
+}
+
+// SandboxNeverPrefixesForTask supplies the same hard-deny ranges to inspected
+// in-process HTTP clients. When runner discovery is unavailable, these clients
+// fail closed instead of falling back to an incomplete list.
+func SandboxNeverPrefixesForTask(ctx context.Context) ([]netip.Prefix, error) {
+	if !SandboxRequired() {
+		return nil, nil
+	}
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok || info.TaskID == "" {
+		return nil, errors.New("missing task sandbox context")
+	}
+	never, ready := sandboxNeverPrefixes(ctx, info)
+	if !ready {
+		return nil, errors.New(sandboxNeverUndiscoveredReason)
+	}
+	return never, nil
 }
 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one

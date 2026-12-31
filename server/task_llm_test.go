@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/agent"
-	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/BaaRai/NeuroArtex/agent"
+	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/llmpool"
 )
 
 type scriptedLLMProvider struct {
@@ -148,6 +149,89 @@ func TestIsQuotaExhaustedError(t *testing.T) {
 	}
 	if isQuotaExhaustedError(nil) {
 		t.Error("nil error must not be classified as quota exhaustion")
+	}
+}
+
+func TestBoundAgentUsesReadyTaskBackupAfterCodexFlaggedPrompt(t *testing.T) {
+	t.Parallel()
+	refusal := errors.New("Codex CLI Daybreak falhou: exit status 1: Invalid prompt: your prompt was flagged as potentially violating our usage policy")
+	bound := &scriptedLLMProvider{err: refusal}
+	active := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "revisão aceita"}}}
+	unused := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "reserva distante"}}}
+	registry := llmpool.NewRegistry(nil, nil)
+	activeID := int64(4)
+	task := &db.Task{ActiveLLMProfileID: &activeID, ReadyLLMProfileIDs: []int64{4, 2, 15}}
+	lookup := func(id int64) (llm.Provider, agent.Config, bool) {
+		switch id {
+		case 4:
+			return active, agent.Config{Model: "active"}, true
+		case 2:
+			return bound, agent.Config{Model: "bound"}, true
+		case 15:
+			return unused, agent.Config{Model: "unused"}, true
+		default:
+			return nil, agent.Config{}, false
+		}
+	}
+	// A newly created task's initial active profile does not override the
+	// agent binding. A flagged prompt must still reach its task backup.
+	provider, cfg, headID := taskProviderWithBoundBackup(bound, agent.Config{Model: "bound"}, 2, task, lookup, registry)
+	pool, ok := provider.(*llmpool.Pool)
+	if !ok || len(pool.Members()) != 3 || pool.Members()[0].ID != 2 || pool.Members()[1].ID != 4 || headID != 2 || cfg.Model != "bound" {
+		t.Fatalf("initial binding/backups order incorrect: provider=%T head=%d cfg=%q", provider, headID, cfg.Model)
+	}
+	events, err := collectTaskLLMStream(provider.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || len(events) != 1 || events[0].Text != "revisão aceita" {
+		t.Fatalf("fallback output=%+v err=%v", events, err)
+	}
+	if bound.calls != 1 || active.calls != 1 || unused.calls != 0 {
+		t.Fatalf("provider calls bound=%d active=%d unused=%d", bound.calls, active.calls, unused.calls)
+	}
+	if state := registry.Get(2); state.Fails != 0 || state.Open() {
+		t.Fatalf("prompt-specific refusal incorrectly degraded bound profile: %+v", state)
+	}
+	if isRetryableStreamError(refusal) {
+		t.Fatal("the same flagged prompt would be retried on the same provider")
+	}
+
+	// A manual PUT increments the revision. The selected profile now leads the
+	// next call; Codex remains a backup but is not called when Claude succeeds.
+	task.LLMChainRevision = 1
+	provider, cfg, headID = taskProviderWithBoundBackup(bound, agent.Config{Model: "bound"}, 2, task, lookup, registry)
+	pool, ok = provider.(*llmpool.Pool)
+	if !ok || len(pool.Members()) != 3 || pool.Members()[0].ID != 4 || pool.Members()[1].ID != 15 || pool.Members()[2].ID != 2 || headID != 4 || cfg.Model != "active" {
+		t.Fatalf("manual task override order incorrect: provider=%T head=%d cfg=%q", provider, headID, cfg.Model)
+	}
+	events, err = collectTaskLLMStream(provider.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || len(events) != 1 || events[0].Text != "revisão aceita" || bound.calls != 1 || active.calls != 2 {
+		t.Fatalf("manual override output=%+v err=%v bound calls=%d active calls=%d", events, err, bound.calls, active.calls)
+	}
+	// When the manually chosen Claude profile is cooling off, DeepSeek in the
+	// task chain must answer before the agent's Codex binding is considered.
+	registry.Restore(4, llmpool.State{OpenUntil: time.Now().Add(time.Minute)})
+	events, err = collectTaskLLMStream(provider.Stream(context.Background(), llm.CompletionRequest{}))
+	if err != nil || len(events) != 1 || events[0].Text != "reserva distante" || unused.calls != 1 || bound.calls != 1 {
+		t.Fatalf("cooldown skipped task reserve: events=%+v err=%v deepseek calls=%d codex calls=%d", events, err, unused.calls, bound.calls)
+	}
+}
+
+func TestBoundBackupNeverReplaysCommittedStream(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("status 503: upstream stopped after output")
+	active := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}}, err: failure}
+	bound := &scriptedLLMProvider{events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "must not run"}}}
+	activeID := int64(4)
+	task := &db.Task{ActiveLLMProfileID: &activeID, LLMChainRevision: 1, ReadyLLMProfileIDs: []int64{4, 2}}
+	lookup := func(id int64) (llm.Provider, agent.Config, bool) {
+		if id == 4 {
+			return active, agent.Config{Model: "active"}, true
+		}
+		return bound, agent.Config{Model: "bound"}, true
+	}
+	provider, _, _ := taskProviderWithBoundBackup(bound, agent.Config{Model: "bound"}, 2, task, lookup, nil)
+	events, err := collectTaskLLMStream(provider.Stream(context.Background(), llm.CompletionRequest{}))
+	if !errors.Is(err, failure) || len(events) != 1 || events[0].Text != "partial" || bound.calls != 0 {
+		t.Fatalf("committed stream replayed: events=%+v err=%v bound calls=%d", events, err, bound.calls)
 	}
 }
 

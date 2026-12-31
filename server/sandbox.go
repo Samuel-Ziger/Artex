@@ -164,6 +164,26 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return append(rules, block...), nil
 	}
+	info.WebFetchOnlyHost = func(ctx context.Context, host string) (bool, error) {
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if pg == nil || err != nil || tid <= 0 {
+			return false, errors.New("missing task WebFetch policy")
+		}
+		restricted, err := taskHasOpaqueURLRestriction(pg, tid)
+		if err != nil || !restricted {
+			return false, err
+		}
+		grants, err := pg.TaskEgressGrantsContext(ctx, tid)
+		if err != nil {
+			return false, err
+		}
+		for _, grant := range grants {
+			if grant.Kind == "exact_host" && grant.Value == host {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
 	return info
 }
 

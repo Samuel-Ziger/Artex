@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // NetworkAccessRuleReader loads current block rules for a declaration, without DNS.
@@ -31,7 +31,7 @@ func (t *ToolSet) networkAccess() actool.CoreTool {
 	schema["additionalProperties"] = false
 	return writeTool("network_access",
 		"Declare a hostname/IP for this task without DNS or a connection. Only operator approval grants access; the Docker proxy enforces actual destinations. "+
-			"in_scope: proceed without requesting again. approval_pending: the request is already recorded; wait for operator approval or do independent work, never poll or resubmit with this tool. "+
+			"in_scope: proceed without requesting again. webfetch_only: only inspected WebFetch may access the approved host and permitted URL paths; commands, MCPs and browser remain blocked. approval_pending: the request is already recorded; wait for operator approval or do independent work, never poll or resubmit with this tool. "+
 			"denied: an operator block rule or runner hard deny applies; stop accessing this destination and do not request it again unless the operator explicitly changes the policy. Changing the reason, spelling, IP, alias, port, tool, or proxy is not permission to bypass a denial. "+
 			"A sandbox egress scope refusal is not a DNS/connectivity failure: declare the intended host once and follow its pending/denied decision. An origin HTTP 403 alone is not a policy signal. "+
 			"DNS tools inside the sandbox (dig, nslookup, host) have no resolver and answer SERVFAIL; the egress proxy resolves names, so SERVFAIL there is not a missing record: test reachability with an HTTP request through the proxy. "+
@@ -127,6 +127,17 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["status"] = "platform_proxy"
 		result["next_action"] = "this is the task's own egress proxy, which every command already goes through; it is not a target and needs no approval"
 		return jsonResult(result)
+	}
+	if info.WebFetchOnlyHost != nil {
+		allowed, err := info.WebFetchOnlyHost(ctx, target.Host)
+		if err != nil {
+			return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read inspected WebFetch host approval"), nil
+		}
+		if allowed {
+			result["status"] = "webfetch_only"
+			result["next_action"] = "o host exato já foi aprovado somente para WebFetch inspecionado; use WebFetch com uma URL permitida. Restrições de caminho continuam valendo. Bash, py_exec, MCP e navegador permanecem sem egresso; não solicite aprovação novamente para este host"
+			return jsonResult(result)
+		}
 	}
 	if store == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot persist an approval request; no access was granted"), nil

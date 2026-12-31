@@ -7,26 +7,51 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/BaaRai/NeuroArtex/db"
 )
 
 // NewTaskWebFetch keeps the SDK WebFetch schema and HTML rendering, but performs
 // every remote request through the task-scoped proxy. The SDK's own proxied
 // WebFetch retries directly after some proxy errors, so it must not be enabled
 // for task sessions.
-func NewTaskWebFetch(database *db.DB, taskID int64) actool.CoreTool {
-	return &taskWebFetch{CoreTool: actool.NewWebFetch(actool.WebFetchConfig{}), db: database, taskID: taskID}
+func NewTaskWebFetch(database *db.DB, taskID int64, neverProvider ...func(context.Context) ([]netip.Prefix, error)) actool.CoreTool {
+	t := &taskWebFetch{CoreTool: actool.NewWebFetch(actool.WebFetchConfig{}), db: database, taskID: taskID}
+	if len(neverProvider) > 0 {
+		t.neverProvider = neverProvider[0]
+	}
+	return t
 }
 
 type taskWebFetch struct {
 	actool.CoreTool
-	db     *db.DB
-	taskID int64
+	db            *db.DB
+	taskID        int64
+	neverProvider func(context.Context) ([]netip.Prefix, error)
+}
+
+func (t *taskWebFetch) Description() string {
+	base := t.CoreTool.Description()
+	if t.db == nil || t.taskID <= 0 {
+		return base + " Política HTTP da tarefa indisponível; a chamada será bloqueada."
+	}
+	headers, err := t.db.TaskRequiredHeaders(t.taskID)
+	if err != nil {
+		return base + " Política de cabeçalhos indisponível; a chamada será bloqueada."
+	}
+	if len(headers) == 0 {
+		return base
+	}
+	names := make([]string, 0, len(headers))
+	for _, header := range headers {
+		names = append(names, header.Name)
+	}
+	return base + " O ARTEX aplica automaticamente os cabeçalhos obrigatórios " + strings.Join(names, ", ") + " em cada requisição WebFetch, inclusive após redirecionamentos HTTPS. Não os adicione manualmente. Uma resposta HTTP 403 do alvo, isoladamente, não prova falta do cabeçalho."
 }
 
 func (t *taskWebFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -47,11 +72,26 @@ func (t *taskWebFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 	if isStaticFetchAsset(u.Path) {
 		return actool.Errorf("WebFetch não busca arquivos estáticos; use uma ferramenta de reconhecimento de ativos"), nil
 	}
-	client, cleanup, err := NewHTTPClient(t.db, t.taskID, 30*time.Second)
-	if err != nil {
-		return actool.Errorf("proxy de escopo indisponível: " + err.Error()), nil
+	if t.db == nil || t.taskID <= 0 {
+		return actool.Errorf("política de escopo indisponível"), nil
 	}
-	defer cleanup()
+	headers, err := t.db.TaskRequiredHeaders(t.taskID)
+	if err != nil {
+		return actool.Errorf("política de cabeçalhos indisponível: " + err.Error()), nil
+	}
+	var never []netip.Prefix
+	if t.neverProvider != nil {
+		never, err = t.neverProvider(ctx)
+		if err != nil {
+			return actool.Errorf("política de rede indisponível: " + err.Error()), nil
+		}
+	}
+	// This trusted transport checks the full URL on every request and redirect,
+	// then dials the authorized pinned IP. Worker/MCP CONNECT remains opaque and
+	// denied for tasks with URL exclusions.
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &requiredHeaderTransport{
+		scope: &scopedHandler{db: t.db, taskID: t.taskID, inspectURL: true, never: never}, headers: headers,
+	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL, nil)
 	if err != nil {
 		return actool.Errorf("URL inválida"), nil
@@ -59,6 +99,9 @@ func (t *taskWebFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 	req.Header.Set("User-Agent", "norma/0.4")
 	resp, err := client.Do(req)
 	if err != nil {
+		if strings.Contains(err.Error(), "fora do escopo") || strings.Contains(err.Error(), "caminho excluído") {
+			return actool.Errorf("ARTEX bloqueou a URL fora do escopo da tarefa"), nil
+		}
 		return actool.Errorf("falha ao buscar URL pelo proxy de escopo: " + err.Error()), nil
 	}
 	defer resp.Body.Close()

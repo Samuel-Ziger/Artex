@@ -19,6 +19,19 @@ var taskHeaderHooks struct {
 	fetch func(int64) actool.CoreTool
 }
 
+var taskURLBlockHooks struct {
+	sync.RWMutex
+	check func(int64) (bool, error)
+}
+
+// SetTaskURLBlockWebFetchCheck selects an inspected HTTP WebFetch for tasks
+// whose URL block rules cannot be enforced on opaque TLS tunnels.
+func SetTaskURLBlockWebFetchCheck(check func(int64) (bool, error)) {
+	taskURLBlockHooks.Lock()
+	taskURLBlockHooks.check = check
+	taskURLBlockHooks.Unlock()
+}
+
 func SetTaskRequiredHeaderHooks(check func(int64) (bool, error), webFetch func(int64) actool.CoreTool) {
 	taskHeaderHooks.Lock()
 	taskHeaderHooks.check, taskHeaderHooks.fetch = check, webFetch
@@ -56,6 +69,15 @@ func taskRequiredWebFetch(ctx context.Context) actool.CoreTool {
 	}
 	active, err := requiredHeadersForTask(id)
 	if err == nil && !active {
+		taskURLBlockHooks.RLock()
+		check := taskURLBlockHooks.check
+		taskURLBlockHooks.RUnlock()
+		if check == nil {
+			return blockedMandatoryWebFetch{CoreTool: actool.NewWebFetch(actool.WebFetchConfig{})}
+		}
+		active, err = check(id)
+	}
+	if err == nil && !active {
 		return nil
 	}
 	taskHeaderHooks.RLock()
@@ -70,5 +92,5 @@ func taskRequiredWebFetch(ctx context.Context) actool.CoreTool {
 type blockedMandatoryWebFetch struct{ actool.CoreTool }
 
 func (blockedMandatoryWebFetch) Call(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-	return actool.Errorf("WebFetch bloqueado: política de cabeçalhos obrigatórios indisponível"), nil
+	return actool.Errorf("WebFetch bloqueado: política HTTP da tarefa indisponível"), nil
 }

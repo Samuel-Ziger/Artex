@@ -112,6 +112,13 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 		return nil, errors.New("servidor MCP inexistente")
 	}
 	if taskID > 0 {
+		urlRestricted, urlErr := taskHasOpaqueURLRestriction(database, taskID)
+		if urlErr != nil {
+			return nil, fmt.Errorf("política de URL da tarefa indisponível: %w", urlErr)
+		}
+		if urlRestricted {
+			return nil, errors.New("MCP indisponível: exclusões por caminho não podem ser garantidas no tráfego opaco")
+		}
 		headers, err := database.TaskRequiredHeaders(taskID)
 		if err != nil {
 			return nil, fmt.Errorf("política de cabeçalhos da tarefa indisponível: %w", err)

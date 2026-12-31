@@ -90,6 +90,38 @@ func TestNetworkAccessIntentAndAuthority(t *testing.T) {
 	}
 }
 
+func TestNetworkAccessWebFetchOnlyDoesNotGrantWorkerEgress(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+	approved := true
+	var readErr error
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID:             "7",
+		NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil },
+		WebFetchOnlyHost: func(_ context.Context, host string) (bool, error) {
+			return approved && host == "app.example.invalid", readErr
+		},
+	})
+	store := &networkScopeRecorder{}
+	input := []byte(`{"host":"app.example.invalid","reason":"consulta pública"}`)
+	result, err := declareNetworkAccess(ctx, 7, store, input)
+	if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"webfetch_only"`) ||
+		!strings.Contains(result.Flatten(), "Bash") || len(store.rows) != 0 {
+		t.Fatalf("host aprovado apenas para WebFetch: %v %s; rows=%v", err, result.Flatten(), store.rows)
+	}
+	approved = false
+	result, _ = declareNetworkAccess(ctx, 7, store, input)
+	if result.IsError || !strings.Contains(result.Flatten(), `"status":"approval_pending"`) || len(store.rows) != 1 {
+		t.Fatalf("aprovação revogada: %s; rows=%v", result.Flatten(), store.rows)
+	}
+	readErr = errors.New("store offline")
+	result, _ = declareNetworkAccess(ctx, 7, store, input)
+	if !result.IsError || !strings.Contains(result.Flatten(), "NETWORK_POLICY_UNAVAILABLE") || len(store.rows) != 1 {
+		t.Fatalf("erro de política: %s; rows=%v", result.Flatten(), store.rows)
+	}
+}
+
 func TestNetworkAccessRejectsForgedIdentityAndBroadInputs(t *testing.T) {
 	previous := CurrentSandboxExecutor()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})

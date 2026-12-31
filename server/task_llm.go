@@ -14,13 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/llmpolicy"
 	"github.com/BaaRai/NeuroArtex/llmpool"
 	"github.com/BaaRai/NeuroArtex/llmrec"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
 )
 
 type taskAgentBundle struct {
@@ -203,11 +203,10 @@ func healthIDFor(prov llm.Provider, profileID int64) int64 {
 }
 
 // currentFor resolves the provider this role runs on, by precedence:
-// Agent binding → task LLM profile chain → global/environment configuration,
-// honoring a per-run profile pin set by the engine for per-intent rotation (#85).
-// Binding wins over the task chain: a role explicitly assigned a model keeps running
-// on that model; only when the binding is missing or fails to build does it fall back
-// to the task chain, and to the global configuration when the chain is empty.
+// an explicitly changed task profile → agent binding → task chain → global.
+// A newly created task has chain revision zero, so its initial chain head does
+// not override an agent binding. A manual PUT increments the revision and makes
+// the chosen active profile the next call's primary, with the binding as backup.
 // A run under stall escalation uses that profile before any of them, but an exhausted
 // chain still stops an unbound role.
 // A pin is only a dispatch preference: the chain must still be in a ready state
@@ -237,8 +236,11 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		return sel, nil
 	}
 	if bound {
-		sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, id
-		sel.healthProfileID = healthIDFor(prov, id)
+		// A manual task-profile switch must affect this agent's next call even
+		// when the agent has a bound model. The bound model remains a backup.
+		sel.provider, cfg, id = taskProviderWithBoundBackup(prov, cfg, id, pt, r.s.providerForProfile, r.s.llmHealth)
+		sel.retry, sel.sourceID = cfg.Retry, id
+		sel.healthProfileID = healthIDFor(sel.provider, id)
 		return sel, nil
 	}
 	if len(pt.LLMProfileIDs) > 0 {
@@ -266,6 +268,48 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, id
 	sel.healthProfileID = healthIDFor(prov, id)
 	return sel, nil
+}
+
+// taskProviderWithBoundBackup honors an explicit active task-profile switch.
+// For such a switch, remaining ready task profiles precede the agent binding:
+// the operator's fallback chain can avoid a bound model known to be broken.
+// Without a switch, the bound profile remains primary. Refusals change only
+// this call's route and do not exhaust a model globally.
+func taskProviderWithBoundBackup(bound llm.Provider, boundCfg agent.Config, boundID int64, task *db.Task,
+	lookup func(int64) (llm.Provider, agent.Config, bool), health *llmpool.Registry) (llm.Provider, agent.Config, int64) {
+	if bound == nil || task == nil || len(task.ReadyLLMProfileIDs) == 0 || lookup == nil {
+		return bound, boundCfg, boundID
+	}
+	primary, primaryCfg, primaryID := bound, boundCfg, boundID
+	if task.LLMChainRevision > 0 && task.ActiveLLMProfileID != nil && *task.ActiveLLMProfileID != boundID &&
+		slices.Contains(task.ReadyLLMProfileIDs, *task.ActiveLLMProfileID) {
+		if provider, cfg, ok := lookup(*task.ActiveLLMProfileID); ok && provider != nil {
+			primary, primaryCfg, primaryID = provider, cfg, *task.ActiveLLMProfileID
+		}
+	}
+	members := []*llmpool.Member{{ID: primaryID, Name: fmt.Sprintf("profile #%d", primaryID), Model: primaryCfg.Model,
+		WindowTokens: primaryCfg.ContextWindowTokens(), Rank: llmpool.RankActive, Prov: primary}}
+	seen := map[int64]bool{primaryID: true}
+	for i, id := range task.ReadyLLMProfileIDs {
+		if seen[id] || (primaryID != boundID && id == boundID) {
+			continue
+		}
+		seen[id] = true
+		provider, cfg, ok := lookup(id)
+		if !ok || provider == nil {
+			continue
+		}
+		members = append(members, &llmpool.Member{ID: id, Name: fmt.Sprintf("profile #%d", id), Model: cfg.Model,
+			WindowTokens: cfg.ContextWindowTokens(), Rank: len(task.ReadyLLMProfileIDs) - i, Prov: provider})
+	}
+	if !seen[boundID] {
+		members = append(members, &llmpool.Member{ID: boundID, Name: fmt.Sprintf("profile #%d", boundID), Model: boundCfg.Model,
+			WindowTokens: boundCfg.ContextWindowTokens(), Rank: 0, Prov: bound})
+	}
+	if len(members) == 1 {
+		return primary, primaryCfg, primaryID
+	}
+	return llmpool.New(members, health), primaryCfg, primaryID
 }
 
 // activeCfg resolves the task's currently-active LLM config, mirroring current()'s
@@ -735,7 +779,7 @@ func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) || llmpolicy.IsThinkingCompatibilityRetried(err) {
+	if isQuotaExhaustedError(err) || llmpolicy.IsThinkingCompatibilityRetried(err) || llmpool.IsContentPolicyRefusal(err) {
 		return false
 	}
 	if errors.Is(err, agent.ErrCodexInvalidToolArguments) {

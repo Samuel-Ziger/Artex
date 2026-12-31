@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/sandbox"
 )
 
 // Proxy serves one task. Its Unix socket must be the only network bridge mounted
@@ -79,6 +81,8 @@ type scopedHandler struct {
 	db              *db.DB
 	taskID          int64
 	requiredHeaders []db.TaskRequiredHeader
+	inspectURL      bool
+	never           []netip.Prefix
 }
 
 func (h *scopedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +205,9 @@ func (h *scopedHandler) authorize(ctx context.Context, u *url.URL, tunnel bool) 
 	if host == "" || !validPortOrEmpty(u.Port()) {
 		return nil, errors.New("alvo inválido")
 	}
+	if h.inspectURL && tunnel {
+		return nil, errors.New("túnel não autorizado para WebFetch")
+	}
 	global, err := h.db.ListAssetInterceptRules()
 	if err != nil {
 		return nil, errors.New("falha ao verificar escopo global")
@@ -213,10 +220,17 @@ func (h *scopedHandler) authorize(ctx context.Context, u *url.URL, tunnel bool) 
 	if !enabledRule(taskAllows) {
 		return nil, errors.New("tarefa sem alvos autorizados")
 	}
-	// URL block rules must also hold for encoded paths and HTTPS CONNECT, whose
-	// path is hidden. An exact URL blocks its whole host; a free-form fuzzy URL
-	// may match any host, so it blocks all network destinations.
-	if blockedByURLRule(blocks, host) {
+	if h.inspectURL {
+		// Only the trusted HTTP client can inspect the path on every RoundTrip.
+		// Keep URL rules out of the legacy byte-string matcher after applying
+		// the stricter path policy, so an encoded spelling cannot bypass it.
+		if err := checkInspectedURLBlocks(blocks, u); err != nil {
+			return nil, err
+		}
+		blocks = withoutURLRules(blocks)
+	} else if blockedByURLRule(blocks, host) {
+		// Sockets and HTTPS CONNECT cannot see paths; preserve their host-wide
+		// denial for exact_url and all-network denial for fuzzy_url.
 		return nil, errors.New("destino bloqueado por regra de URL")
 	}
 	if tunnel && urlRule(taskAllows) {
@@ -236,6 +250,9 @@ func (h *scopedHandler) authorize(ctx context.Context, u *url.URL, tunnel bool) 
 		return nil, errors.New("não foi possível resolver o destino")
 	}
 	for _, ip := range resolved {
+		if h.inspectURL && inspectedIPCheck(ctx, h.taskID, u, ip, h.never) != nil {
+			continue
+		}
 		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
 			continue
 		}
@@ -244,6 +261,30 @@ func (h *scopedHandler) authorize(ctx context.Context, u *url.URL, tunnel bool) 
 		}
 	}
 	return nil, errors.New("endereço resolvido bloqueado")
+}
+
+func inspectedIPCheck(ctx context.Context, taskID int64, u *url.URL, ip net.IP, never []netip.Prefix) error {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	var domains, cidrs []string
+	if addr, err := netip.ParseAddr(host); err == nil {
+		bits := 128
+		if addr.Unmap().Is4() {
+			bits = 32
+		}
+		cidrs = []string{netip.PrefixFrom(addr.Unmap(), bits).String()}
+	} else {
+		domains = []string{"=" + host}
+	}
+	policy, err := sandbox.NewEgressPolicy(strconv.FormatInt(taskID, 10), domains, cidrs, nil)
+	if err != nil {
+		return err
+	}
+	policy.Never = never
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return errors.New("IP inválido")
+	}
+	return policy.CheckURLPinned(ctx, u.String(), addr.Unmap())
 }
 
 func resolveHost(ctx context.Context, host string) ([]net.IP, error) {
