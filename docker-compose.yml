@@ -47,20 +47,23 @@ services:
     build:
       context: .
       dockerfile: hexstrike/Dockerfile
-    image: artex-hexstrike:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}-hexstrike:local
     networks:
       - ferramentas
     restart: unless-stopped
 
   rag:
+    # O RAG externo é opcional. O instalador habilita este perfil quando
+    # ARTEX_RAG_PATH contém mcp_server.py.
+    profiles: ["rag"]
     build:
       context: .
       dockerfile: rag/Dockerfile
       args:
         ARTEX_UID: ${ARTEX_UID:-1000}
-    image: artex-rag:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}-rag:local
     volumes:
-      - "${ARTEX_RAG_PATH:-/home/client01/Área de trabalho/Explorações/_rag}:/opt/rag:ro"
+      - "${ARTEX_RAG_PATH:-./rag}:/opt/rag:ro"
     networks:
       - pesquisa
     restart: unless-stopped
@@ -77,7 +80,10 @@ services:
         ARTEX_UID: ${ARTEX_UID:-1000}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    image: artex:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}:local
+    # O servidor precisa iniciar como root para reduzir os agentes ao UID 10001.
+    # O teste de isolamento interrompe o boot se essa redução não funcionar.
+    user: "0:0"
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -91,6 +97,7 @@ services:
         condition: service_healthy
       rag:
         condition: service_healthy
+        required: false
     networks:
       - default
       - runner-net
@@ -241,7 +248,7 @@ services:
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
       # Credenciais OAuth rotativas do login com ChatGPT, em volume persistente privado.
-      ARTEX_CHATGPT_AUTH_FILE: /app/secrets/chatgpt-plan-auth.json
+      ARTEX_CHATGPT_AUTH_FILE: /home/client01/.secrets/chatgpt-plan-auth.json
       ARTEX_CHATGPT_REDIRECT_URI: ${ARTEX_CHATGPT_REDIRECT_URI:-}
       # Se vazio, o token de configuracao aparece em docker compose logs artex.
       # ARTEX_ADMIN_PASSWORD configura a senha inicial sem a tela /setup.
@@ -251,7 +258,7 @@ services:
       ARTEX_CORS_ORIGINS: ${ARTEX_CORS_ORIGINS:-}
       ARTEX_LANG: pt
       ARTEX_HEXSTRIKE_URL: http://hexstrike:8888
-      ARTEX_RAG_MCP_URL: http://rag:8890/mcp
+      ARTEX_RAG_MCP_URL: ${ARTEX_RAG_MCP_URL:-}
     ports:
       # A interface fica disponivel somente no computador local por padrao.
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
@@ -266,7 +273,9 @@ services:
       # skills/ from the project root overrides the image copy; edits need no rebuild.
       - ./skills:/app/skills
       # Credenciais OAuth/segredos persistentes (ARTEX_CHATGPT_AUTH_FILE aponta aqui).
-      - ./.secrets:/app/secrets
+      # O diretório pessoal da imagem tem modo 0700; o UID 10001 não percorre
+      # os binds de credenciais, inclusive no Docker Desktop.
+      - ./.secrets:/home/client01/.secrets
       # O usuario autentica os CLIs no host; o conteiner usa suas proprias sessoes.
       - ${HOME}/.codex:/home/client01/.codex
       - ${HOME}/.claude:/home/client01/.claude
@@ -280,7 +289,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.runner
-    image: artex-runner:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}-runner:local
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker
     # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
@@ -315,8 +324,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-${COMPOSE_PROJECT_NAME:-artex}-worker:local}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-${COMPOSE_PROJECT_NAME:-artex}-egress-proxy:local}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
       ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
       # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
@@ -366,14 +375,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    image: artex-worker:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}-worker:local
     profiles: ["build-only"]
 
   artex-egress-proxy:
     build:
       context: .
       dockerfile: Dockerfile.egress-proxy
-    image: artex-egress-proxy:local
+    image: ${COMPOSE_PROJECT_NAME:-artex}-egress-proxy:local
     profiles: ["build-only"]
 
 networks:
