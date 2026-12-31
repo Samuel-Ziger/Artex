@@ -14,22 +14,25 @@ import (
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"` // optional task name; empty=unnamed
-	CategoryID    *int64     `json:"category_id,omitempty"`
-	CategoryName  string     `json:"category_name,omitempty"`
-	Pinned        bool       `json:"pinned"`
-	PinnedAt      *time.Time `json:"pinned_at,omitempty"`
-	Description   string     `json:"description"`
-	Goal          string     `json:"goal"`
-	ExplorationID int64      `json:"exploration_id"`
-	Status        string     `json:"status"`
-	CompletionMode string     `json:"completion_mode"`
-	Paused        bool       `json:"paused"`
-	Queued        bool       `json:"queued"`
-	QueuedAt      *time.Time `json:"queued_at,omitempty"`
-	QueueMode     string     `json:"queue_mode,omitempty"`
-	LLMProfileID  *int64     `json:"llm_profile_id,omitempty"`
+	ID                int64      `json:"id"`
+	Name              string     `json:"name"` // optional task name; empty=unnamed
+	CategoryID        *int64     `json:"category_id,omitempty"`
+	CategoryName      string     `json:"category_name,omitempty"`
+	Pinned            bool       `json:"pinned"`
+	PinnedAt          *time.Time `json:"pinned_at,omitempty"`
+	Description       string     `json:"description"`
+	Goal              string     `json:"goal"`
+	ScopeTargets      []string   `json:"scope_targets"`
+	ExcludedTargets   []string   `json:"excluded_targets"`
+	ScopeRestrictions string     `json:"scope_restrictions"`
+	ExplorationID     int64      `json:"exploration_id"`
+	Status            string     `json:"status"`
+	CompletionMode    string     `json:"completion_mode"`
+	Paused            bool       `json:"paused"`
+	Queued            bool       `json:"queued"`
+	QueuedAt          *time.Time `json:"queued_at,omitempty"`
+	QueueMode         string     `json:"queue_mode,omitempty"`
+	LLMProfileID      *int64     `json:"llm_profile_id,omitempty"`
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
 	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
@@ -208,6 +211,9 @@ type TaskCreateOptions struct {
 	TaskMode            string
 	CoverageProfile     string
 	CoverageRiskClasses []string
+	ScopeTargets        []string
+	ExcludedTargets     []string
+	ScopeRestrictions   string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	Credentials    []TaskCredentialInput
@@ -243,10 +249,11 @@ type TaskCreateOptions struct {
 	// nothing is auto-approved (#841, review 6154399166).
 	CompanyScopeCallerID int64
 	// Launch holds the opt-in launch settings, stored with the origin node.
-	Launch TaskLaunchOptions
+	Launch          TaskLaunchOptions
 	CompletionMode  string // automatic | manual; manual keeps exploratory tasks open
-	InitialScopes  []TaskScope
-	TestAccounts   []TaskTestAccountInput
+	InitialScopes   []TaskScope
+	TestAccounts    []TaskTestAccountInput
+	RequiredHeaders []TaskRequiredHeader
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -256,6 +263,11 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 }
 
 func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string, opts TaskCreateOptions) (*Task, error) {
+	var headerErr error
+	opts.RequiredHeaders, headerErr = NormalizeTaskRequiredHeaders(opts.RequiredHeaders)
+	if headerErr != nil {
+		return nil, headerErr
+	}
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -315,6 +327,14 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if len(coverageRiskClasses) == 0 {
 		riskClassesJSON = []byte("[]")
 	}
+	scopeTargetsJSON, _ := json.Marshal(opts.ScopeTargets)
+	excludedTargetsJSON, _ := json.Marshal(opts.ExcludedTargets)
+	if len(opts.ScopeTargets) == 0 {
+		scopeTargetsJSON = []byte("[]")
+	}
+	if len(opts.ExcludedTargets) == 0 {
+		excludedTargetsJSON = []byte("[]")
+	}
 	var categoryName string
 	if opts.CategoryID != nil {
 		if *opts.CategoryID <= 0 {
@@ -339,6 +359,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	t := &Task{
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
 		Description: description, Goal: goal, ExplorationID: expID,
+		ScopeTargets: append([]string(nil), opts.ScopeTargets...), ExcludedTargets: append([]string(nil), opts.ExcludedTargets...), ScopeRestrictions: opts.ScopeRestrictions,
 		LLMProfileID: active, ActiveLLMProfileID: active,
 		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
@@ -365,9 +386,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, completion_mode)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.CompletionMode).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, completion_mode, scope_targets, excluded_targets, scope_restrictions)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::jsonb,$21)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.CompletionMode, string(scopeTargetsJSON), string(excludedTargetsJSON), opts.ScopeRestrictions).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -424,6 +445,9 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	if err := insertTaskTestAccounts(tx.Tx, t.ID, opts.TestAccounts); err != nil {
+		return nil, err
+	}
+	if err := insertTaskRequiredHeaders(tx.Tx, t.ID, opts.RequiredHeaders); err != nil {
 		return nil, err
 	}
 	if len(opts.LLMProfileIDs) == 0 {
@@ -635,12 +659,19 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, COALESCE(completion_mode,'automatic'), paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, COALESCE(completion_mode,'automatic'), paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, scope_targets, excluded_targets, scope_restrictions`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.CompletionMode, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	var rawScopeTargets, rawExcludedTargets []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.CompletionMode, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &rawScopeTargets, &rawExcludedTargets, &t.ScopeRestrictions); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(rawScopeTargets, &t.ScopeTargets); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(rawExcludedTargets, &t.ExcludedTargets); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {

@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/guard"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/traffic"
 	"github.com/BaaRai/NeuroArtex/wire"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // WireRecorder stores a raw HTTP exchange in the task traffic store.
@@ -84,6 +84,14 @@ const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a bala
 func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
 	if WireRecorderFrom(ctx) == nil {
 		return tools
+	}
+	if taskID := taskIDForHeaderPolicy(ctx); taskID > 0 {
+		mandatory, err := requiredHeadersForTask(taskID)
+		if err != nil || mandatory {
+			// These tools send raw or parallel requests. Neither route can
+			// guarantee the task's identification header on every request.
+			return tools
+		}
 	}
 	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
 		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
@@ -413,6 +421,12 @@ func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 	_, scoped := intercept.TargetScopeFromContext(ctx)
 	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		if taskID := taskIDForHeaderPolicy(ctx); taskID > 0 {
+			required, err := requiredHeadersForTask(taskID)
+			if err != nil || required {
+				return nil, wire.WrapLocalError(errors.New("RawHTTP/RaceHTTP bloqueado: cabeçalhos obrigatórios não podem ser garantidos em requisições raw"))
+			}
+		}
 		gateDial := intercept.PinnedDialer(toolName, scoped)
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)

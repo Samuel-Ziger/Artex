@@ -27,6 +27,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/config"
 	"github.com/BaaRai/NeuroArtex/db"
@@ -37,8 +39,6 @@ import (
 	"github.com/BaaRai/NeuroArtex/sandbox"
 	"github.com/BaaRai/NeuroArtex/scopenet"
 	"github.com/BaaRai/NeuroArtex/traffic"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // This file implements the custom tool executor (docs/custom-tool-design.md). tools rows
@@ -1235,6 +1235,18 @@ var httpToolTransportHook func()
 func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec httpExec
 	_ = json.Unmarshal(execRaw, &spec)
+	taskID := agent.RunInfoFrom(ctx).TaskID
+	mandatoryHeaders := false
+	if taskID > 0 {
+		headers, err := s.m.PG().TaskRequiredHeaders(taskID)
+		if err != nil {
+			return actool.Errorf("política de cabeçalhos da tarefa indisponível: " + err.Error()), nil
+		}
+		mandatoryHeaders = len(headers) > 0
+		if mandatoryHeaders && strings.TrimSpace(spec.Proxy) != "" {
+			return actool.Errorf("proxy próprio do HTTP tool indisponível com cabeçalhos obrigatórios da tarefa"), nil
+		}
+	}
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
 	if method == "" {
 		method = "GET"
@@ -1344,6 +1356,27 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	for k, v := range spec.Headers {
 		req.Header.Set(k, renderTemplate(v, params, identity))
+	}
+	if mandatoryHeaders {
+		client, cleanup, err := scopenet.NewHTTPClient(s.m.PG(), taskID, timeoutOr(spec.TimeoutMs, 30000))
+		if err != nil {
+			return actool.Errorf("transporte HTTP da tarefa indisponível: " + err.Error()), nil
+		}
+		defer cleanup()
+		client.CheckRedirect = intercept.RedirectCheck(key)
+		if secretOrigin != "" {
+			client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
+		}
+		client.Transport = egress.Current().Transport(key, client.Transport)
+		resp, err := client.Do(req)
+		if err != nil {
+			return actool.Errorf("request failed: " + err.Error()), nil
+		}
+		defer resp.Body.Close()
+		intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		b, _ := json.Marshal(map[string]any{"status": resp.StatusCode, "body": string(respBody)})
+		return actool.Text(actool.Capture(tc, string(b))), nil
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	// Every redirect hop goes through the target gate, as the rendered URL did.

@@ -40,6 +40,12 @@ func mcpGateKey(name string) string {
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
+	agent.SetTaskRequiredHeaderHooks(func(taskID int64) (bool, error) {
+		headers, err := pg.TaskRequiredHeaders(taskID)
+		return len(headers) > 0, err
+	}, func(taskID int64) actool.CoreTool {
+		return scopenet.NewTaskWebFetch(pg, taskID)
+	})
 	var taskBrowserProxy func(string) (*traffic.BrowserProxy, error)
 	for _, fn := range taskProxyFactory {
 		if fn != nil {
@@ -59,7 +65,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			return nil, agent.DeferredInfo{SSRFVerificationGuidance: ssrfGuidance}, nil
 		}
 		var extra []actool.CoreTool
-		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && !agent.SandboxRequired() && agentKey != "mainagent" && agentKey != "auto" {
+		mandatoryHeaders := false
+		if browserRunInfo.TaskID > 0 {
+			headers, headerErr := pg.TaskRequiredHeaders(browserRunInfo.TaskID)
+			mandatoryHeaders = headerErr != nil || len(headers) > 0
+		}
+		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && !agent.SandboxRequired() && !mandatoryHeaders && agentKey != "mainagent" && agentKey != "auto" {
 			if _, specialist := db.FindTaskSpecialist(agentKey); !specialist {
 				// Outside required sandbox mode, task runs use this fail-closed
 				// implementation instead of the SDK's direct proxy retry. Required
@@ -124,6 +135,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
 			for _, m := range all {
+				if mandatoryHeaders {
+					continue // arbitrary MCP traffic cannot guarantee mandatory HTTP headers
+				}
 				if !m.Enabled {
 					continue
 				}
@@ -483,6 +497,15 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (msfconsole / interactive ssh login / REPLs like mysql, psql, python / password or yes/no prompts / nc reverse shells) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
 		runInfo := agent.RunInfoFrom(ctx)
+		// The persistent Python interpreter runs on the panel outside the network
+		// namespace in sandbox=off. Interactive shells have the same property.
+		// With a mandatory identification header, neither can prove what each
+		// outbound HTTP request sends. A failed policy read is also restrictive.
+		mandatoryHeaderTask := false
+		if runInfo.TaskID > 0 {
+			headers, headerErr := pg.TaskRequiredHeaders(runInfo.TaskID)
+			mandatoryHeaderTask = headerErr != nil || len(headers) > 0
+		}
 		// In sandbox=off, task Bash runs behind the task scope proxy. Required
 		// mode must preserve the Bash tool's task-runner execution boundary.
 		wrapNetwork := func(t actool.CoreTool) actool.CoreTool {
@@ -494,6 +517,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			out := resolveCatalogFallback(ctx, agentKey, tools)
 			for i := range out {
 				out[i] = wrapNetwork(out[i])
+			}
+			if mandatoryHeaderTask {
+				out = slices.DeleteFunc(out, func(t actool.CoreTool) bool { return t.Name() == "py_exec" })
 			}
 			return out
 		}
@@ -517,6 +543,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		out := tools[:0:0]
 		for _, t := range tools {
 			t = diagnoseBashTool(t)
+			if mandatoryHeaderTask && t.Name() == "py_exec" {
+				continue
+			}
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
 				if t.Name() == "cve_lookup" {
@@ -579,7 +608,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		// In ARTEX_SANDBOX=required mode, sandbox interactive shell is opt-in via
 		// ARTEX_SANDBOX_INTERACTIVE_SHELL=1 (and excludes planner) so default
 		// sandbox deployments keep the Bash-only interception surface unchanged.
-		if agentKey != "auto" && agentKey != "mainagent" && agentKey != "reporter" && !actool.InteractiveShellDisabled() {
+		if !mandatoryHeaderTask && agentKey != "auto" && agentKey != "mainagent" && agentKey != "reporter" && !actool.InteractiveShellDisabled() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				attached := false
 				if agent.SandboxRequired() {

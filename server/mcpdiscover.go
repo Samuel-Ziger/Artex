@@ -111,6 +111,15 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 	if m == nil {
 		return nil, errors.New("servidor MCP inexistente")
 	}
+	if taskID > 0 {
+		headers, err := database.TaskRequiredHeaders(taskID)
+		if err != nil {
+			return nil, fmt.Errorf("política de cabeçalhos da tarefa indisponível: %w", err)
+		}
+		if len(headers) > 0 {
+			return nil, errors.New("MCP indisponível: cabeçalhos HTTP obrigatórios não podem ser garantidos no tráfego do servidor MCP")
+		}
+	}
 	priv := ExecPrivilege{}
 	if len(privileges) > 0 {
 		priv = privileges[0]

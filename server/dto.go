@@ -44,6 +44,9 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
+	ScopeTargets        []string           `json:"scope_targets"`
+	ExcludedTargets     []string           `json:"excluded_targets"`
+	ScopeRestrictions   string             `json:"scope_restrictions"`
 	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
 	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
 	Status              string             `json:"status"`                   // created | running | paused | done | failed
@@ -69,7 +72,7 @@ type TaskDTO struct {
 	ArchiveBlockedBy    string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs          []int64            `json:"company_ids"`
 	CoverageEnabled     bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
-	CompletionMode      string             `json:"completion_mode"` // automatic | manual; manual keeps exploratory tasks open
+	CompletionMode      string             `json:"completion_mode"`  // automatic | manual; manual keeps exploratory tasks open
 	TaskMode            string             `json:"task_mode"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
@@ -165,6 +168,9 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PinnedAt:            completedRFC(lifecycle.PinnedAt),
 		Description:         t.Description,
 		Goal:                t.goalSnapshot(),
+		ScopeTargets:        append([]string{}, t.ScopeTargets...),
+		ExcludedTargets:     append([]string{}, t.ExcludedTargets...),
+		ScopeRestrictions:   t.ScopeRestrictions,
 		Status:              status,
 		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
 		CreatedUnix:         t.CreatedAt,

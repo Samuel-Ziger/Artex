@@ -27,10 +27,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 	"github.com/BaaRai/NeuroArtex/agent"
+	"github.com/BaaRai/NeuroArtex/archivestore"
 	"github.com/BaaRai/NeuroArtex/chatgptplan"
 	"github.com/BaaRai/NeuroArtex/config"
-	"github.com/BaaRai/NeuroArtex/archivestore"
 	"github.com/BaaRai/NeuroArtex/cvss"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/egress"
@@ -42,9 +45,6 @@ import (
 	"github.com/BaaRai/NeuroArtex/sandbox"
 	"github.com/BaaRai/NeuroArtex/server/perm"
 	"github.com/BaaRai/NeuroArtex/traffic"
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -56,7 +56,7 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	outputLang atomic.Value // idioma de saida em cache (restaurado do Artex)
+	outputLang    atomic.Value // idioma de saida em cache (restaurado do Artex)
 	dreamer       *dreamerService
 	dnslogService dnslogService
 	dnslogWG      sync.WaitGroup
@@ -120,10 +120,10 @@ type Server struct {
 	// same dialer.
 	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
-	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
-	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
-	frameAncestors string         // ARTEX_FRAME_ANCESTORS; empty keeps 'self' / SAMEORIGIN
+	loginLimit         *loginLimiter  // per-IP attempt limit on POST /api/auth/login
+	pwdLimit           *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
+	trustedProxies     []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
+	frameAncestors     string         // ARTEX_FRAME_ANCESTORS; empty keeps 'self' / SAMEORIGIN
 	testAccountMu      sync.Mutex
 	testAccountClients map[string]*http.Client
 
@@ -151,12 +151,12 @@ type Server struct {
 
 	llmReloadMu sync.Mutex // serializes configuration reads through global publication
 
-	cfgMu     sync.Mutex
+	cfgMu sync.Mutex
 	// chatGPTPlan owns the local Sign in with ChatGPT session (Samuel). Refresh
 	// tokens persist to keyDir; callers receive only short-lived access tokens.
 	chatGPTPlan    *chatgptplan.Manager
 	chatGPTPlanErr string
-	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
+	chatAgent      *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
 	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
 	llmProv   llm.Provider
@@ -2431,6 +2431,9 @@ type createTaskReq struct {
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
+	ScopeTargets         []string `json:"scope_targets,omitempty"`
+	ExcludedTargets      []string `json:"excluded_targets,omitempty"`
+	ScopeRestrictions    string   `json:"scope_restrictions,omitempty"`
 	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
 	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"` // ordered task-level profile chain; the first entry takes effect initially
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
@@ -2466,7 +2469,8 @@ type createTaskReq struct {
 	// CompletionMode: "manual" mantem tarefas exploratorias abertas (Samuel). Omitido = automatic.
 	CompletionMode string `json:"completion_mode,omitempty"`
 	// TestAccounts: contas de teste A/B cifradas no cofre da tarefa (Samuel #3), usadas so por task_account_http.
-	TestAccounts []taskTestAccountReq `json:"test_accounts,omitempty"`
+	TestAccounts    []taskTestAccountReq `json:"test_accounts,omitempty"`
+	RequiredHeaders map[string]string    `json:"required_headers,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2481,6 +2485,17 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	requiredHeaders := make([]db.TaskRequiredHeader, 0, len(req.RequiredHeaders))
+	for name, value := range req.RequiredHeaders {
+		requiredHeaders = append(requiredHeaders, db.TaskRequiredHeader{Name: name, Value: value})
+	}
+	sort.Slice(requiredHeaders, func(i, j int) bool { return requiredHeaders[i].Name < requiredHeaders[j].Name })
+	var headerErr error
+	requiredHeaders, headerErr = db.NormalizeTaskRequiredHeaders(requiredHeaders)
+	if headerErr != nil {
+		writeErr(w, 400, headerErr.Error())
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2544,6 +2559,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	engagement, interceptRules, description, restrictions, err := prepareTaskEngagement(req.Description, req.ScopeTargets, req.ExcludedTargets, req.ScopeRestrictions, interceptRules, req.TargetGate)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	req.Description = description
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2591,9 +2612,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			t.Description = rewritten
 		}
 	}
+	turbo := req.Turbo == nil || *req.Turbo
+	if len(engagement.In) > 0 && req.Turbo == nil {
+		turbo = false
+	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
+		ScopeTargets: engagement.In, ExcludedTargets: engagement.Out, ScopeRestrictions: restrictions,
+		InitialScopes:  engagement.Scopes,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
@@ -2603,9 +2630,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Credentials:         credentials,
 		CompletionMode:      req.CompletionMode,
 		TestAccounts:        testAccounts,
+		RequiredHeaders:     requiredHeaders,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
-		Turbo:               req.Turbo == nil || *req.Turbo,
+		Turbo:               turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
 	}, finalizeTask)
@@ -2618,7 +2646,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) || errors.Is(err, db.ErrTaskRequiredHeaderInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}

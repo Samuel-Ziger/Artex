@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/config"
 	pgdb "github.com/BaaRai/NeuroArtex/db"
@@ -31,25 +32,27 @@ import (
 	"github.com/BaaRai/NeuroArtex/sandbox"
 	"github.com/BaaRai/NeuroArtex/traffic"
 	"github.com/BaaRai/NeuroArtex/traffic/rewrite"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,
 // sharing the process-wide asset store. ID is the PG task id as a string; ExpID
 // is the exploration the task owns.
 type Task struct {
-	ID           string `json:"id"`
-	ExpID        int64  `json:"exploration_id"`
-	Name         string `json:"name"` // optional task name; empty = unnamed
-	CategoryID   *int64 `json:"category_id,omitempty"`
-	CategoryName string `json:"category_name,omitempty"`
-	PinnedAt     int64  `json:"pinned_at,omitempty"`
-	Description  string `json:"description"`
-	Goal         string `json:"goal"`
-	CreatedAt    int64  `json:"created_at"`
-	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
-	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
+	ID                string   `json:"id"`
+	ExpID             int64    `json:"exploration_id"`
+	Name              string   `json:"name"` // optional task name; empty = unnamed
+	CategoryID        *int64   `json:"category_id,omitempty"`
+	CategoryName      string   `json:"category_name,omitempty"`
+	PinnedAt          int64    `json:"pinned_at,omitempty"`
+	Description       string   `json:"description"`
+	Goal              string   `json:"goal"`
+	ScopeTargets      []string `json:"scope_targets"`
+	ExcludedTargets   []string `json:"excluded_targets"`
+	ScopeRestrictions string   `json:"scope_restrictions"`
+	CreatedAt         int64    `json:"created_at"`
+	CompletedAt       int64    `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
+	Paused            bool     `json:"paused"`
+	Queued            bool     `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.
@@ -75,7 +78,7 @@ type Task struct {
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	CompletionMode       string                 `json:"completion_mode"`
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
+	TaskMode             string                 `json:"task_mode"` // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -463,7 +466,7 @@ func (m *Manager) notifyTerminal(taskID string) {
 // Settings keys the UI toggles at runtime.
 const (
 	settingTrafficCapture      = "traffic_capture"
-	settingOutputLanguage = "output_language"
+	settingOutputLanguage      = "output_language"
 	settingAgentTrafficBinding = "agent_traffic_binding"
 	settingWebSearchOn         = "web_search_enabled"
 	settingWebSearchBackend    = "web_search_backend"
@@ -1411,6 +1414,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
+		ScopeTargets: append([]string(nil), pt.ScopeTargets...), ExcludedTargets: append([]string(nil), pt.ExcludedTargets...), ScopeRestrictions: pt.ScopeRestrictions,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,

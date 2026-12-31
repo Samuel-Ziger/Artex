@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"strings"
 )
 
@@ -57,6 +59,7 @@ func PrepareEngagementScope(targets, excluded []string) (EngagementScope, error)
 			if group.action == "allow" {
 				scope.Source = "manual"
 				scope.Reason = "Alvo informado na criação da tarefa"
+				scope.ApprovedByOperator = true
 				result.Scopes = append(result.Scopes, scope)
 				result.In = append(result.In, normalized)
 			} else {
@@ -70,6 +73,27 @@ func PrepareEngagementScope(targets, excluded []string) (EngagementScope, error)
 func parseEngagementTarget(raw string) (TaskScope, TaskInterceptRuleInput, string, error) {
 	var scope TaskScope
 	rule := TaskInterceptRuleInput{Enabled: true}
+	// Host-only matching cannot preserve URL paths. Treating a path exclusion as
+	// an entire-host block (or a path allow as an entire-host grant) silently
+	// changes the program's scope, so reject it until URL path policy exists.
+	if net.ParseIP(raw) == nil {
+		if _, err := netip.ParsePrefix(raw); err != nil {
+			candidate := raw
+			if !strings.Contains(candidate, "://") {
+				candidate = "https://" + candidate
+			}
+			u, err := url.Parse(candidate)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return scope, rule, "", fmt.Errorf("use URL HTTP(S), domínio, IP ou CIDR")
+			}
+			if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+				return scope, rule, "", fmt.Errorf("escopo por caminho, consulta ou fragmento de URL ainda não é suportado")
+			}
+			if u.Port() != "" {
+				return scope, rule, "", fmt.Errorf("escopo por porta de URL ainda não é suportado")
+			}
+		}
+	}
 	wildcard := strings.HasPrefix(raw, "*.")
 	value := raw
 	if wildcard {

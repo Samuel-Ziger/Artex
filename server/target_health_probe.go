@@ -72,6 +72,12 @@ func probeTargetURL(scheme, host string, port int) string {
 }
 
 func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.TargetHealthEvent) bool {
+	if id, err := strconv.ParseInt(strings.TrimSpace(ev.TaskID), 10, 64); err == nil && id > 0 && s != nil && s.m != nil && s.m.pg != nil {
+		headers, headerErr := s.m.pg.TaskRequiredHeaders(id)
+		if headerErr != nil || len(headers) > 0 {
+			return true // no active headerless probe; do not pause on an unverified outage
+		}
+	}
 	dial, scheme, ok := s.targetProbeDial(ctx, ev)
 	return ok && probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
 }
@@ -103,6 +109,12 @@ func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHea
 	}
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
 		return nil, "", false
+	}
+	if id, _ := strconv.ParseInt(taskID, 10, 64); id > 0 {
+		headers, err := s.m.pg.TaskRequiredHeaders(id)
+		if err != nil || len(headers) > 0 {
+			return nil, "", false // active TCP/HEAD probes cannot carry mandatory headers
+		}
 	}
 	task, found := s.m.Task(taskID)
 	if !found || task == nil {

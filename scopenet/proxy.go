@@ -33,6 +33,10 @@ func New(database *db.DB, taskID int64) (*Proxy, error) {
 	if database == nil || taskID <= 0 {
 		return nil, errors.New("proxy de escopo exige banco e tarefa")
 	}
+	headers, err := database.TaskRequiredHeaders(taskID)
+	if err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("", "artex-scope-")
 	if err != nil {
 		return nil, err
@@ -53,7 +57,7 @@ func New(database *db.DB, taskID int64) (*Proxy, error) {
 		return nil, err
 	}
 	p := &Proxy{SocketPath: path, dir: dir, listener: listener}
-	p.server = &http.Server{Handler: &scopedHandler{db: database, taskID: taskID}, ReadHeaderTimeout: 10 * time.Second}
+	p.server = &http.Server{Handler: &scopedHandler{db: database, taskID: taskID, requiredHeaders: headers}, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = p.server.Serve(listener) }()
 	return p, nil
 }
@@ -72,8 +76,9 @@ func (p *Proxy) Close() error {
 }
 
 type scopedHandler struct {
-	db     *db.DB
-	taskID int64
+	db              *db.DB
+	taskID          int64
+	requiredHeaders []db.TaskRequiredHeader
 }
 
 func (h *scopedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +125,9 @@ func (h *scopedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req.Header.Del("Proxy-Authorization")
 	req.Header.Del("Proxy-Connection")
 	removeHopHeaders(req.Header)
+	for _, header := range h.requiredHeaders {
+		req.Header.Set(header.Name, header.Value)
+	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		http.Error(w, "falha na conexão com o alvo", http.StatusBadGateway)
@@ -137,6 +145,13 @@ func (h *scopedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *scopedHandler) connect(w http.ResponseWriter, r *http.Request) {
+	// CONNECT (including HTTPS and arbitrary TCP) is opaque to this proxy.
+	// A required header cannot be proven on every tunneled request.
+	if len(h.requiredHeaders) > 0 {
+		w.Header().Set("X-Artex-Header-Denied", "1")
+		http.Error(w, "CONNECT indisponível: cabeçalhos obrigatórios não podem ser garantidos no túnel", http.StatusForbidden)
+		return
+	}
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil || host == "" || !validPort(port) {
 		http.Error(w, "destino CONNECT inválido", http.StatusBadRequest)
@@ -198,9 +213,13 @@ func (h *scopedHandler) authorize(ctx context.Context, u *url.URL, tunnel bool) 
 	if !enabledRule(taskAllows) {
 		return nil, errors.New("tarefa sem alvos autorizados")
 	}
-	// HTTPS CONNECT hides the request path. If URL-specific rules exist, its path
-	// cannot be checked, so refuse the tunnel instead of silently bypassing them.
-	if tunnel && (urlRule(blocks) || urlRule(taskAllows)) {
+	// URL block rules must also hold for encoded paths and HTTPS CONNECT, whose
+	// path is hidden. An exact URL blocks its whole host; a free-form fuzzy URL
+	// may match any host, so it blocks all network destinations.
+	if blockedByURLRule(blocks, host) {
+		return nil, errors.New("destino bloqueado por regra de URL")
+	}
+	if tunnel && urlRule(taskAllows) {
 		return nil, errors.New("CONNECT bloqueado por regra de URL; use ferramenta HTTP com inspeção de caminho")
 	}
 	var domains, ips []string
@@ -255,6 +274,29 @@ func urlRule(rules []db.AssetInterceptRule) bool {
 	for _, rule := range rules {
 		if rule.Enabled && (rule.Kind == "exact_url" || rule.Kind == "fuzzy_url") {
 			return true
+		}
+	}
+	return false
+}
+
+func blockedByURLRule(rules []db.AssetInterceptRule, host string) bool {
+	host = db.CanonicalInterceptDomain(host)
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		switch rule.Kind {
+		case "fuzzy_url":
+			return true
+		case "exact_url":
+			u, err := url.Parse(strings.TrimSpace(rule.Pattern))
+			if err != nil || u.Hostname() == "" || u.User != nil ||
+				(u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ws" && u.Scheme != "wss") {
+				return true
+			}
+			if db.CanonicalInterceptDomain(u.Hostname()) == host {
+				return true
+			}
 		}
 	}
 	return false

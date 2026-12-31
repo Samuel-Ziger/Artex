@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -232,7 +234,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		}
 	}
 	seenDeny := map[string]bool{}
-	ignoredDenyKinds := 0
+	denyAllEgress := false
 	addDeny := func(r db.AssetInterceptRule) {
 		if !r.Enabled {
 			return
@@ -243,19 +245,19 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
 			return
 		}
-		switch req.Kind {
-		case "exact_url", "fuzzy_url", "fuzzy_ip":
-			// URL and fuzzy-IP rules remain enforced by the target gate; they have
-			// no safe L3/L4 representation for a raw socket policy.
-			ignoredDenyKinds++
+		networkRule, blockEveryHost := sandboxNetworkDenyRule(req.Kind, req.Pattern)
+		if blockEveryHost {
+			// A socket or HTTPS CONNECT has no visible path. A free-form URL/IP
+			// pattern that cannot be bound to one host must close network egress.
+			denyAllEgress = true
 			return
 		}
-		key := req.Kind + "\x00" + req.Pattern
+		key := networkRule.Kind + "\x00" + networkRule.Pattern
 		if seenDeny[key] {
 			return
 		}
 		seenDeny[key] = true
-		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: req.Kind, Pattern: req.Pattern})
+		info.DenyRules = append(info.DenyRules, networkRule)
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
@@ -372,8 +374,12 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
 	}
-	if ignoredDenyKinds > 0 {
-		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
+	if denyAllEgress {
+		// RefreshScope recomputes this on every execution. Keep local commands
+		// usable while the runner and panel-side clients deny every destination.
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		log.Printf("[sandbox] task %s: URL/IP block rule without an exact host; network egress disabled", taskID)
 	}
 	sort.Slice(info.DenyRules, func(i, j int) bool {
 		if info.DenyRules[i].Kind != info.DenyRules[j].Kind {
@@ -382,6 +388,33 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
 	return info, errors.Join(errs...)
+}
+
+// sandboxNetworkDenyRule narrows raw socket and CONNECT access. An exact URL
+// excludes its entire host because TLS hides the path. Fuzzy URL and IP rules
+// can match any destination, so they require an empty network allowlist.
+func sandboxNetworkDenyRule(kind, pattern string) (sandbox.DenyRule, bool) {
+	switch kind {
+	case "exact_url":
+		u, err := url.Parse(pattern)
+		if err != nil || u.Hostname() == "" || u.User != nil ||
+			(u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ws" && u.Scheme != "wss") {
+			return sandbox.DenyRule{}, true
+		}
+		host := u.Hostname()
+		if ip := net.ParseIP(host); ip != nil {
+			return sandbox.DenyRule{Kind: "exact_ip", Pattern: ip.String()}, false
+		}
+		canonical, err := db.ValidInterceptDomain(host)
+		if err != nil {
+			return sandbox.DenyRule{}, true
+		}
+		return sandbox.DenyRule{Kind: "exact_domain", Pattern: canonical}, false
+	case "fuzzy_url", "fuzzy_ip":
+		return sandbox.DenyRule{}, true
+	default:
+		return sandbox.DenyRule{Kind: kind, Pattern: pattern}, false
+	}
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

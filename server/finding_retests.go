@@ -88,6 +88,17 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	if f.TaskID != nil {
+		headers, headerErr := pg.TaskRequiredHeaders(*f.TaskID)
+		if headerErr != nil {
+			writeErr(w, 503, "política de cabeçalhos da tarefa indisponível")
+			return
+		}
+		if len(headers) > 0 {
+			writeErr(w, 409, "reteste automático indisponível para tarefa com cabeçalhos HTTP obrigatórios")
+			return
+		}
+	}
 	if code, reason := s.retestUnavailable(); code != 0 {
 		writeErr(w, code, reason)
 		return

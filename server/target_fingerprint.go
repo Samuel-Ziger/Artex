@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/sandbox"
+	"github.com/BaaRai/NeuroArtex/scopenet"
 	"github.com/BaaRai/NeuroArtex/traffic"
 	"golang.org/x/net/html"
 )
@@ -518,8 +520,26 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	var redirects []string
 	var crossHostRedirect string
-	transport := s.fingerprintTransport(t.ID, sandboxPolicy)
-	defer transport.CloseIdleConnections()
+	var transport http.RoundTripper
+	var transportCleanup func()
+	if id, parseErr := strconv.ParseInt(t.ID, 10, 64); parseErr == nil && id > 0 {
+		headers, headerErr := s.m.PG().TaskRequiredHeaders(id)
+		if headerErr != nil {
+			return nil, 0, fmt.Errorf("política de cabeçalhos do fingerprint indisponível: %w", headerErr)
+		}
+		if len(headers) > 0 {
+			controlled, cleanup, createErr := scopenet.NewHTTPClient(s.m.PG(), id, 3*time.Second)
+			if createErr != nil {
+				return nil, 0, createErr
+			}
+			transport, transportCleanup = controlled.Transport, cleanup
+		}
+	}
+	if transport == nil {
+		original := s.fingerprintTransport(t.ID, sandboxPolicy)
+		transport, transportCleanup = original, original.CloseIdleConnections
+	}
+	defer transportCleanup()
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   3 * time.Second,

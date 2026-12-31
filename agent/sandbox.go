@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/landlock"
 	"github.com/BaaRai/NeuroArtex/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // SandboxRunner is the minimal execution interface the agent package needs from
@@ -405,6 +405,15 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
+	}
+	if id, err := strconv.ParseInt(info.TaskID, 10, 64); err == nil && id > 0 {
+		required, checkErr := requiredHeadersForTask(id)
+		if checkErr != nil {
+			return sandbox.ExecResponse{}, fmt.Errorf("política de cabeçalhos da tarefa indisponível: %w", checkErr)
+		}
+		if required {
+			return sandbox.ExecResponse{}, errors.New("execução no runner bloqueada: cabeçalhos HTTP obrigatórios não podem ser garantidos em túneis HTTPS, Bash ou MCP")
+		}
 	}
 	var scopeErr error
 	info, scopeErr = CurrentSandboxRunInfo(ctx)

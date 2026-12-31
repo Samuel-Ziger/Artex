@@ -15,6 +15,9 @@ export interface Task {
   pinned_at?: string | null;
   description: string;
   goal: string;
+  scope_targets?: string[];
+  excluded_targets?: string[];
+  scope_restrictions?: string;
   goal_truncated?: boolean; // task list only: goal is an excerpt ending in "…"; api.task has the full text
   goal_hash?: string; // with goal_truncated: identifies the full goal
   status: TaskStatus;

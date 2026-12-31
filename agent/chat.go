@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/db"
-	"github.com/BaaRai/NeuroArtex/guard"
-	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/guard"
+	"github.com/BaaRai/NeuroArtex/intercept"
 )
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat
@@ -244,7 +244,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// AugmentTools / ToolResolve. Specialists (pesquisa_interna, steroids) are
 	// narrowed to their single MCP by the filter below. AgentKey on the RunInfo
 	// authorizes specialist result writes.
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, AgentKey: agentKey})
+	runInfo := RunInfoFrom(ctx) // task-triggered specialists retain their server-owned task id
+	runInfo.SessionID, runInfo.AgentKey = sessionID, agentKey
+	ctx = WithRunInfo(ctx, runInfo)
 	noSandbox := SandboxContextMissing(ctx)
 	tools, def, cleanup := assembleChatTools(ctx, agentKey, c.workDir, c.proxyAddr, c.proxyCACert, noSandbox)
 	defer cleanup()

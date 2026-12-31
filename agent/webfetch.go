@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"net/url"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/egress"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/sandbox"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // withWebFetch returns tools plus the WebFetch tool of an agent session. Every
@@ -28,6 +28,9 @@ import (
 // dialer only sees the proxy. When that proxy is the recording proxy
 // (SandboxProxyHop) the dialer opens it without the egress check.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
+	if required := taskRequiredWebFetch(ctx); required != nil {
+		return append(tools[:len(tools):len(tools)], required)
+	}
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	dialer := intercept.PinnedDialer("WebFetch", scoped)

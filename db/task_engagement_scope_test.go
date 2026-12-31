@@ -4,7 +4,7 @@ import "testing"
 
 func TestPrepareEngagementScopeKeepsExactHostsAndExclusions(t *testing.T) {
 	prepared, err := PrepareEngagementScope(
-		[]string{"api.example.com", "*.example.com", "https://shop.example.com/login", "192.0.2.10", "198.51.100.0/24"},
+		[]string{"api.example.com", "*.example.com", "https://shop.example.com/", "192.0.2.10", "198.51.100.0/24"},
 		[]string{"admin.example.com", "*.third.example.com"},
 	)
 	if err != nil {
@@ -16,6 +16,9 @@ func TestPrepareEngagementScopeKeepsExactHostsAndExclusions(t *testing.T) {
 	if prepared.Scopes[0].Kind != "subdomain" || prepared.Scopes[0].Domain != "api.example.com" {
 		t.Fatalf("exact subdomain widened: %+v", prepared.Scopes[0])
 	}
+	if !prepared.Scopes[0].ApprovedByOperator || prepared.Scopes[0].Source != "manual" {
+		t.Fatalf("initial scope is not an operator-approved egress grant: %+v", prepared.Scopes[0])
+	}
 	if prepared.Rules[1].Kind != "domain_suffix" || prepared.Rules[1].Pattern != "example.com" {
 		t.Fatalf("wildcard not bounded: %+v", prepared.Rules[1])
 	}
@@ -25,10 +28,16 @@ func TestPrepareEngagementScopeKeepsExactHostsAndExclusions(t *testing.T) {
 }
 
 func TestPrepareEngagementScopeRejectsInvalidTargets(t *testing.T) {
-	for _, target := range []string{"*", "*.192.0.2.1", "not a domain", "0.0.0.0/0"} {
+	for _, target := range []string{"*", "*.192.0.2.1", "not a domain", "0.0.0.0/0", "prod-*.example.com", "https://example.com/private", "example.com/private", "https://example.com/?token=1", "https://example.com:8443/"} {
 		if _, err := PrepareEngagementScope([]string{target}, nil); err == nil {
 			t.Errorf("accepted invalid target %q", target)
 		}
+	}
+}
+
+func TestPrepareEngagementScopeRejectsPathExclusionWithoutBlockingWholeHost(t *testing.T) {
+	if _, err := PrepareEngagementScope([]string{"example.com"}, []string{"https://example.com/admin/*"}); err == nil {
+		t.Fatal("path exclusion was accepted but host-only rules would block or allow the wrong surface")
 	}
 }
 

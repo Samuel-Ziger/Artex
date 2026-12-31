@@ -29,6 +29,10 @@ func TestCreateTaskWithInitialEngagementScope(t *testing.T) {
 	if err != nil || len(scopes) != 2 {
 		t.Fatalf("scopes=%+v err=%v", scopes, err)
 	}
+	grants, err := d.TaskEgressGrants(task.ID)
+	if err != nil || len(grants) != 2 {
+		t.Fatalf("operator grants=%+v err=%v", grants, err)
+	}
 	rules, err := d.Assets().ListTaskInterceptRules(task.ID)
 	if err != nil || len(rules) != 3 {
 		t.Fatalf("rules=%+v err=%v", rules, err)
