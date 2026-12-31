@@ -10,17 +10,34 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BaaRai/NeuroArtex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+// sandboxDisabledForTest bypasses the network sandbox so WrapBash returns the
+// unwrapped tool. It is a test-only seam, mirroring agent.SetCapabilityStrictMode:
+// only the server test suite's TestMain sets it, so the production binary always
+// runs task Bash fail-closed through the scoped sandbox.
+var sandboxDisabledForTest atomic.Bool
+
+// SetSandboxDisabledForTest toggles the test-only sandbox bypass. The server test
+// suite calls it because its handoff/checkpoint/polling tests exercise worker-loop
+// logic (not network isolation) against loopback fixtures the scoped proxy would
+// refuse, and the bwrap/socat toolchain is absent in the test container — the same
+// condition under which scopenet's own tests skip. Never called in production.
+func SetSandboxDisabledForTest(v bool) { sandboxDisabledForTest.Store(v) }
+
 // WrapBash keeps the SDK's schema and permissions while replacing the process
 // launcher for task-scoped calls. Every network socket must cross the scoped
 // proxy; tools that ignore HTTP_PROXY simply cannot reach the host network.
 func WrapBash(original actool.CoreTool, database *db.DB, taskID int64) actool.CoreTool {
 	if original == nil || database == nil || taskID <= 0 {
+		return original
+	}
+	if sandboxDisabledForTest.Load() {
 		return original
 	}
 	return &scopedBash{CoreTool: original, db: database, taskID: taskID}

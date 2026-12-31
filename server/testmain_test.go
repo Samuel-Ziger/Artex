@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BaaRai/NeuroArtex/db"
+	"github.com/BaaRai/NeuroArtex/scopenet"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -19,6 +20,11 @@ func TestMain(m *testing.M) {
 	// The executor tests (execpriv_root_linux_test.go) start this binary as the bash
 	// shim and as the MCP drop shim, the way cmd/artex's main does.
 	RunExecShimIfRequested(os.Args)
+	// The server suite runs worker Bash directly: its handoff/checkpoint/polling
+	// tests drive worker-loop logic against loopback fixtures, not network
+	// isolation, and the bwrap/socat sandbox toolchain is absent here. Production
+	// keeps the scoped sandbox — this seam is never set outside tests.
+	scopenet.SetSandboxDisabledForTest(true)
 	// Norma keeps background-task output in os.TempDir()/norma. The tests get a temp
 	// directory of their own, so a session they start never writes the host's
 	// <temp>/norma. It is world-writable and sticky like /tmp: MkdirTemp makes it
@@ -48,16 +54,23 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ARTEX_SEAL_TEST_HELPER") != "1" {
 		os.Setenv("ARTEX_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	}
+	// A re-exec test helper is exempt from every database step below: the suite starts
+	// it via os.Args[0] (with -test.run) to probe one behavior in a fresh process, and
+	// it brings its own controlled environment. envseal seals the environment it was
+	// handed and asserts on it, so it must not have ARTEX_PG_DSN rewritten to the test
+	// DSN, a live connection opened, or the shared advisory lock taken — any of which
+	// would mutate the very environment it is probing. The other helpers set a dummy,
+	// unreachable ARTEX_PG_DSN their TestMain and NewManager give up on at once. Run it
+	// directly, the same as the suite does when db.DSN() gives up.
+	if isReExecTestHelper() {
+		os.Exit(run())
+	}
 	// The server suite refuses to run against the application database: it needs a
 	// dedicated test database via ARTEX_TEST_PG_DSN whose name differs from ARTEX_PG_DSN.
-	// A re-exec test helper is exempt: the suite starts it via os.Args[0] (with
-	// -test.run) to probe one behavior in a fresh process, and it brings its own
-	// controlled environment — typically a dummy, unreachable ARTEX_PG_DSN its
-	// TestMain and NewManager give up on at once — so this guard must not refuse it.
 	liveDSN, _, liveErr := db.DSN()
 	testDSN := os.Getenv("ARTEX_TEST_PG_DSN")
 	if testDSN == "" {
-		if liveErr == nil && !isReExecTestHelper() {
+		if liveErr == nil {
 			fmt.Fprintln(os.Stderr, "testes do servidor recusados: configure ARTEX_TEST_PG_DSN com outro banco; ARTEX_PG_DSN é o banco da aplicação")
 			os.Exit(2)
 		}

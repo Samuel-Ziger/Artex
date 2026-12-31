@@ -285,6 +285,15 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
 	}
+	// Active chain profile: a task pinned to an LLM profile chain resolves its
+	// currently-active profile here, matching current()'s documented precedence
+	// (agent binding → active chain profile → global). The merge dropped this
+	// branch, which silently routed pinned-chain tasks to the streaming default.
+	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
+		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+			return cfg, true
+		}
+	}
 	if _, cfg, ok := r.s.globalProvider(); ok {
 		return cfg, true
 	}
@@ -816,7 +825,15 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	if t == nil || len(agentKeys) == 0 {
 		return false
 	}
-	_, _, unboundReady := s.globalProvider()
+	state := t.llmStateSnapshot()
+	unboundReady := false
+	if len(state.ProfileIDs) > 0 {
+		if state.ActiveID != nil {
+			_, _, unboundReady = s.providerForProfile(*state.ActiveID)
+		}
+	} else {
+		_, _, unboundReady = s.globalProvider()
+	}
 	for _, key := range agentKeys {
 		if _, _, _, ok := s.agentBindingProvider(key); ok {
 			continue

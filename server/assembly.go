@@ -59,10 +59,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			return nil, agent.DeferredInfo{SSRFVerificationGuidance: ssrfGuidance}, nil
 		}
 		var extra []actool.CoreTool
-		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 {
+		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && agentKey != "mainagent" && agentKey != "auto" {
 			if _, specialist := db.FindTaskSpecialist(agentKey); !specialist {
 				// The SDK WebFetch retries directly if its proxy fails. Task runs use
-				// this fail-closed implementation instead.
+				// this fail-closed implementation instead. The pure orchestrators
+				// (mainagent, auto) never probe targets directly — they dispatch work
+				// to task agents — so they never receive WebFetch.
 				extra = append(extra, scopenet.NewTaskWebFetch(pg, runInfo.TaskID))
 			}
 		}

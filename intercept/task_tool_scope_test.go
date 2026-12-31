@@ -75,7 +75,7 @@ func TestToolScopeBlocksExcludedMCPAndShellTargets(t *testing.T) {
 		{"mcp__codex-mind__read_url", `{"url":"https://app.example.test/"}`, false},
 		{"mcp__codex-sol-daybreak__run_sol_daybreak", `{"prompt":"verificar o alvo"}`, false},
 	} {
-		allowed, _ := i.CheckTaskToolScope(ctx, tc.tool, []byte(tc.raw))
+		allowed, _ := i.CheckTaskToolScope(ctx, tc.tool, []byte(tc.raw), false)
 		if allowed != tc.allowed {
 			t.Errorf("%s %s: %v", tc.tool, tc.raw, allowed)
 		}

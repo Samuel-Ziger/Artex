@@ -17,7 +17,7 @@ var explicitIPv4 = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 
 // CheckTaskToolScope rejects explicit out-of-scope network targets in shell and
 // MCP calls. It is a defense-in-depth check, not a kernel egress sandbox.
-func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, raw json.RawMessage) (bool, string) {
+func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, raw json.RawMessage, gateActive bool) (bool, string) {
 	taskStr, _ := taskInfoFromCtx(ctx)
 	taskID, err := strconv.ParseInt(taskStr, 10, 64)
 	if err != nil || taskID <= 0 {
@@ -63,6 +63,15 @@ func (i *Interceptor) CheckTaskToolScope(ctx context.Context, toolName string, r
 		collectExplicitTargets(body, "", &values, 0)
 	}
 	if len(values) == 0 {
+		return true, ""
+	}
+	// When the session target gate is active it evaluates these same asset/task
+	// rules with richer handling (approval, pins, audit, TARGET_* messages) and is
+	// authoritative for target scope, so this explicit-target pre-check steps aside
+	// to avoid preempting the gate's decision with a coarser block. It stays the
+	// fallback scope enforcement when the gate is off. The tool-isolation blocks
+	// above apply regardless of the gate.
+	if gateActive {
 		return true, ""
 	}
 	// The asset and task scope rules live in the database; with no database wired

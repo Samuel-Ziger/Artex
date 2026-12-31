@@ -162,9 +162,13 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	}
 	// Task-level tool-scope gate (Artex/Samuel): if the interceptor reports this
 	// tool as out of scope for the current task, block before any further
-	// evaluation. No-op when no interceptor is wired.
+	// evaluation. No-op when no interceptor is wired. When the session target gate
+	// is active it is authoritative for target scope (richer approval/audit/TARGET_*
+	// handling), so this pre-check only enforces the tool-isolation blocks and
+	// leaves target-scope rules to the gate; with the gate off it is the fallback.
 	if g.interceptor != nil {
-		if allowed, reason := g.interceptor.CheckTaskToolScope(ctx, ev.ToolName, ev.Input); !allowed {
+		_, gated := g.gateScope(ctx)
+		if allowed, reason := g.interceptor.CheckTaskToolScope(ctx, ev.ToolName, ev.Input, gated); !allowed {
 			return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
 		}
 	}
