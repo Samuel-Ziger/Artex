@@ -91,6 +91,8 @@ import type {
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
+  ProxySession,
+  ProxySessionState,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -109,7 +111,6 @@ import type {
   TamperHooksListResp,
   TamperHookVersion,
   Task,
-  TaskSpecialistDispatch,
   TaskArchive,
   TaskArchivePage,
   TaskAssetMutation,
@@ -123,6 +124,7 @@ import type {
   TaskLLMResolutions,
   TaskNode,
   TaskScopeRow,
+  TaskSpecialistDispatch,
   TaskTemplate,
   TokenTotal,
   TokenUsage,
@@ -466,7 +468,14 @@ export const api = {
     completionMode?: "automatic" | "manual";
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
-    testAccounts?: { slot: "A" | "B"; mode: "existing" | "create"; username: string; password?: string; role_name?: string; organization?: string }[];
+    testAccounts?: {
+      slot: "A" | "B";
+      mode: "existing" | "create";
+      username: string;
+      password?: string;
+      role_name?: string;
+      organization?: string;
+    }[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
   }) =>
@@ -551,7 +560,8 @@ export const api = {
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
   finishTask: (id: string) => post<{ id: string; status: string }>(`/tasks/${id}/finish`),
-  taskSpecialistDispatches: (id: string) => get<{ items: TaskSpecialistDispatch[] }>(`/tasks/${id}/specialists`).then((r) => arr(r.items)),
+  taskSpecialistDispatches: (id: string) =>
+    get<{ items: TaskSpecialistDispatch[] }>(`/tasks/${id}/specialists`).then((r) => arr(r.items)),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
@@ -1149,6 +1159,30 @@ export const api = {
       { signal: opts.signal },
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
+  // ---- operator capture proxy ("Browser Pentest") ----
+  // The operator points their own browser at a per-task recording proxy; the
+  // captured exchanges show up in the traffic store filtered by task_id.
+  proxySession: (taskId: string) => get<ProxySessionState>(`/tasks/${encodeURIComponent(taskId)}/proxy-session`),
+  proxySessionStart: (taskId: string, label = "") =>
+    post<ProxySession>(`/tasks/${encodeURIComponent(taskId)}/proxy-session`, { label }),
+  proxySessionFinish: (taskId: string) =>
+    post<ProxySession>(`/tasks/${encodeURIComponent(taskId)}/proxy-session/finish`),
+  // The MITM CA (PEM) to trust in the operator's browser. apiFetch attaches the
+  // Bearer token (a plain <a href> would not), so fetch the blob and save it.
+  proxySessionCA: async (taskId: string) => {
+    if (MOCK) throw new Error(t("CA download is not available in mock mode"));
+    const r = await apiFetch(`/tasks/${encodeURIComponent(taskId)}/proxy-session/ca`);
+    if (!r.ok) throw new Error(t("CA download failed: {error}", { error: r.status }));
+    const blob = await r.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = "artex-proxy-ca.pem";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  },
   // One page of a WebSocket/SSE exchange's messages, in order.
   trafficStream: (id: string, offset = 0, limit = 50, direction: TrafficStreamDirection = "") =>
     get<TrafficStreamPage>(

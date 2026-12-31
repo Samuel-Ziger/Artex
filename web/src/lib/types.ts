@@ -1078,6 +1078,30 @@ export interface TrafficResp {
   rewrite?: TrafficRewriteStats;
 }
 
+// ---- operator capture proxy ("Browser Pentest" / Burp with source map) ----
+// A per-task recording proxy the operator points their own browser at. The
+// captured request/response exchanges live in the traffic store (see
+// TrafficExchange, filtered by task_id); this only carries the browsing-session
+// lifecycle and the listener address to point the browser at.
+export interface ProxySession {
+  session_id: number;
+  task_id: number;
+  status: string; // capturing | finished | analyzing | analyzed
+  label?: string;
+  proxy_addr?: string;
+  proxy_url?: string;
+  ca_url?: string;
+  recording?: boolean;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface ProxySessionState {
+  enabled: boolean; // traffic capture is on, so the proxy can record
+  active: ProxySession | null; // the live capturing session, if any
+  sessions: ProxySession[]; // recent sessions, newest first
+}
+
 // Full raw request/response of one exchange (lazy-loaded on row select).
 export interface TrafficDetail {
   // Which exchange these bodies belong to, and when it was captured (Unix
@@ -1369,7 +1393,17 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-plan" | "codex-cli" | "claude-cli" | "openrouter" | "deepseek";
+  format:
+    | "openai"
+    | "anthropic"
+    | "openai-responses"
+    | "ollama"
+    | "bedrock-gateway"
+    | "chatgpt-plan"
+    | "codex-cli"
+    | "claude-cli"
+    | "openrouter"
+    | "deepseek";
   base_url?: string;
   proxy?: string;
   model: string;
