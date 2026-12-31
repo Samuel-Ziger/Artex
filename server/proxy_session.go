@@ -122,6 +122,8 @@ func (s *Server) registerProxySessionRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/tasks/{id}/proxy-session", perm.Authenticated, s.getProxySession)
 	s.handle(mux, "GET /api/tasks/{id}/proxy-session/ca", perm.Authenticated, s.proxySessionCA)
 	s.handle(mux, "GET /api/tasks/{id}/traffic-graph", perm.Authenticated, s.trafficSourceMap)
+	s.handle(mux, "GET /api/tasks/{id}/traffic-graph/suggest", perm.Authenticated, s.trafficGraphSuggest)
+	s.handle(mux, "POST /api/tasks/{id}/traffic-graph/nudge", perm.Authenticated, s.trafficGraphNudge)
 }
 
 type proxySessionDTO struct {

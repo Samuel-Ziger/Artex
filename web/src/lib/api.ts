@@ -84,6 +84,8 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  NodeNudgeResult,
+  NodeSuggestResponse,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -1162,6 +1164,14 @@ export const api = {
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // Source-map graph of a task's captured traffic (routes + navigation edges).
   trafficSourceMap: (taskId: string) => get<SourceMapData>(`/tasks/${encodeURIComponent(taskId)}/traffic-graph`),
+  // Specialists the signals on one captured route point to (lazy, on node select).
+  trafficGraphSuggest: (taskId: string, node: string) =>
+    get<NodeSuggestResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/traffic-graph/suggest?node=${encodeURIComponent(node)}`,
+    ),
+  // Wake the planner with an operator hint focused on one route (does not dispatch).
+  trafficGraphNudge: (taskId: string, node: string) =>
+    post<NodeNudgeResult>(`/tasks/${encodeURIComponent(taskId)}/traffic-graph/nudge?node=${encodeURIComponent(node)}`),
   // ---- operator capture proxy ("Browser Pentest") ----
   // The operator points their own browser at a per-task recording proxy; the
   // captured exchanges show up in the traffic store filtered by task_id.

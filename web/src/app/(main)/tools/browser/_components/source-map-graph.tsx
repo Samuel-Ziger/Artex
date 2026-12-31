@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import type { Graph as G6Graph } from "@antv/g6";
-import { Loader2Icon, RefreshCwIcon } from "lucide-react";
+import { Loader2Icon, RefreshCwIcon, TargetIcon } from "lucide-react";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { SourceMapData, SourceMapNode, TrafficDetail } from "@/lib/types";
+import type { NodeSuggestResponse, SourceMapData, SourceMapNode, TrafficDetail } from "@/lib/types";
 
 // The G6 canvas uses fixed hex (it does not read CSS variables), matching the
 // asset coverage graph; the React chrome around it uses the design tokens.
@@ -69,6 +69,17 @@ export function SourceMapGraph({ taskId }: { taskId: string }) {
   const [selected, setSelected] = React.useState<SourceMapNode | null>(null);
   const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
+  // Grafo acionável: the specialists this route's passive signals point to, and
+  // the state of nudging the planner to focus on it (the nudge only wakes the
+  // planner — it never dispatches).
+  const [suggest, setSuggest] = React.useState<NodeSuggestResponse | null>(null);
+  const [suggestLoading, setSuggestLoading] = React.useState(false);
+  const [nudging, setNudging] = React.useState(false);
+  const [nudged, setNudged] = React.useState(false);
+  const [nudgeError, setNudgeError] = React.useState<string | null>(null);
+  // A monotonic nudge id: switching nodes (the effect below) bumps it so a nudge
+  // POST still in flight cannot commit its result against a different node.
+  const nudgeReqRef = React.useRef(0);
 
   // A monotonic request id: only the latest in-flight reload may commit state,
   // so a fast tab switch, unmount, or re-click cannot write a stale result. One
@@ -228,6 +239,59 @@ export function SourceMapGraph({ taskId }: { taskId: string }) {
     };
   }, [selected]);
 
+  // Specialists the signals on the selected route point to (lazy, on select).
+  React.useEffect(() => {
+    nudgeReqRef.current += 1;
+    setNudged(false);
+    setNudgeError(null);
+    setNudging(false);
+    setSuggest(null);
+    const node = selected;
+    if (!node || node.kind === "host") {
+      return;
+    }
+    let alive = true;
+    setSuggestLoading(true);
+    api
+      .trafficGraphSuggest(taskId, node.id)
+      .then((s) => {
+        if (alive) setSuggest(s);
+      })
+      .catch(() => {
+        if (alive) setSuggest(null);
+      })
+      .finally(() => {
+        if (alive) setSuggestLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selected, taskId]);
+
+  // Wake the planner with an operator hint focused on this route. The nudge only
+  // records a hint (Task.NotifyHint); the planner decides and dispatches.
+  const nudgePlanner = React.useCallback(() => {
+    const node = selected;
+    if (!node) return;
+    nudgeReqRef.current += 1;
+    const seq = nudgeReqRef.current;
+    setNudging(true);
+    setNudgeError(null);
+    api
+      .trafficGraphNudge(taskId, node.id)
+      .then(() => {
+        if (nudgeReqRef.current === seq) setNudged(true);
+      })
+      .catch((e: unknown) => {
+        if (nudgeReqRef.current === seq) {
+          setNudgeError(e instanceof Error ? e.message : String(e));
+        }
+      })
+      .finally(() => {
+        if (nudgeReqRef.current === seq) setNudging(false);
+      });
+  }, [selected, taskId]);
+
   const nodeCount = data?.nodes.length ?? 0;
   const edgeCount = data?.edges.length ?? 0;
 
@@ -317,6 +381,50 @@ export function SourceMapGraph({ taskId }: { taskId: string }) {
                   <Badge variant="secondary" className="tabular-nums">
                     {t("{n} requests", { n: selected.count })}
                   </Badge>
+                ) : null}
+              </div>
+            ) : null}
+            {selected && selected.kind !== "host" ? (
+              <div className="flex flex-col gap-2 rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{t("Suggested specialists")}</span>
+                  <Button size="sm" className="h-8" disabled={nudging || nudged} onClick={() => nudgePlanner()}>
+                    {nudging ? <Loader2Icon className="size-3.5 animate-spin" /> : <TargetIcon className="size-3.5" />}
+                    {nudged ? t("Planner nudged") : t("Nudge the planner on this node")}
+                  </Button>
+                </div>
+                {(suggest?.signals?.passive_kinds?.length ?? 0) > 0 ||
+                (suggest?.signals?.object_flow?.length ?? 0) > 0 ? (
+                  <span className="text-muted-foreground text-xs">
+                    {t("Signals")}:{" "}
+                    {[...(suggest?.signals?.passive_kinds ?? []), ...(suggest?.signals?.object_flow ?? [])].join(" · ")}
+                  </span>
+                ) : null}
+                {suggestLoading ? (
+                  <div className="text-muted-foreground flex items-center gap-2 text-sm">
+                    <Spinner /> {t("Loading…")}
+                  </div>
+                ) : (suggest?.specialists?.length ?? 0) > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    {(suggest?.specialists ?? []).map((sp) => (
+                      <div key={sp.key} className="flex flex-col gap-0.5">
+                        <Badge variant="secondary" className="w-fit">
+                          {sp.name || sp.key}
+                        </Badge>
+                        <span className="text-muted-foreground text-xs">{sp.reason}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-muted-foreground text-xs">
+                    {t("No specialist signal on this route yet — nudging still points the planner here.")}
+                  </span>
+                )}
+                {nudgeError ? <span className="text-xs text-red-600 dark:text-red-400">{nudgeError}</span> : null}
+                {nudged ? (
+                  <span className="text-xs text-emerald-600 dark:text-emerald-500">
+                    {t("The planner was notified to focus on this route.")}
+                  </span>
                 ) : null}
               </div>
             ) : null}

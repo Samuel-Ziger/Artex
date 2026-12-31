@@ -1130,6 +1130,44 @@ export interface SourceMapData {
   truncated: boolean;
 }
 
+// The passive signals joined for one captured route (names/kinds only, never
+// values), the task specialists they point to, and the result of nudging the
+// planner to focus on that route. Backend: server/traffic_graph_actions.go.
+export interface RouteSignalSummary {
+  host: string;
+  template: string;
+  methods?: string[];
+  statuses?: number[];
+  content_types?: string[];
+  query_params?: string[];
+  body_params?: string[];
+  auth_headers?: string[];
+  passive_kinds?: string[];
+  object_flow?: string[];
+}
+
+export interface SpecialistSuggestion {
+  key: string;
+  name: string;
+  reason: string;
+}
+
+export interface NodeSuggestResponse {
+  node_id: string;
+  host?: string;
+  template?: string;
+  actionable: boolean;
+  signals: RouteSignalSummary;
+  specialists: SpecialistSuggestion[] | null;
+}
+
+export interface NodeNudgeResult {
+  ok: boolean;
+  node_id: string;
+  specialists: SpecialistSuggestion[] | null;
+  hint: string;
+}
+
 // Full raw request/response of one exchange (lazy-loaded on row select).
 export interface TrafficDetail {
   // Which exchange these bodies belong to, and when it was captured (Unix
