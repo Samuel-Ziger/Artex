@@ -311,7 +311,7 @@ func pendingMigrations(plan, history []migration) ([]migration, error) {
 		if r.name != m.name {
 			return nil, fmt.Errorf("migration %04d: database records file %s but this binary has %s", r.version, r.name, m.name)
 		}
-		if r.checksum != m.checksum {
+		if r.checksum != m.checksum && !knownLegacyMigrationChecksum(r, m) {
 			return nil, fmt.Errorf("migration %04d (%s): checksum changed since it was applied (database %s, file %s); published migrations must not be edited", r.version, r.name, r.checksum, m.checksum)
 		}
 		for _, dep := range m.requires {
@@ -338,6 +338,16 @@ func pendingMigrations(plan, history []migration) ([]migration, error) {
 		pending = append(pending, m)
 	}
 	return pending, nil
+}
+
+// The integracao branch inherited 0014 with a format check that excluded the
+// ChatGPT, Codex, Claude, OpenRouter and DeepSeek profiles it already stores.
+// Accept the exact published checksum for databases that ran the old file;
+// every other migration still has immutable identity.
+func knownLegacyMigrationChecksum(recorded, file migration) bool {
+	return recorded.version == 14 && recorded.name == "0014_bedrock_gateway_profiles.sql" &&
+		recorded.checksum == "68d6b9b4cbdef74756cd83df91b5cd9b5b3b4a8f69cbf24ba9e18e8483726ee3" &&
+		file.checksum == "8c6aaba55b4d686c98e8bbf2ef6b07c5b19cd3374eaf5b937fe0da5314f8b5d5"
 }
 
 func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {

@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/norma/skill"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/scopenet"
 	"github.com/BaaRai/NeuroArtex/traffic"
-	"github.com/Autumn-27/norma/skill"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // mcpUntrustedNote is appended to every MCP tool description: a one-line
@@ -59,10 +59,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			return nil, agent.DeferredInfo{SSRFVerificationGuidance: ssrfGuidance}, nil
 		}
 		var extra []actool.CoreTool
-		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && agentKey != "mainagent" && agentKey != "auto" {
+		if runInfo := agent.RunInfoFrom(ctx); runInfo.TaskID > 0 && !agent.SandboxRequired() && agentKey != "mainagent" && agentKey != "auto" {
 			if _, specialist := db.FindTaskSpecialist(agentKey); !specialist {
-				// The SDK WebFetch retries directly if its proxy fails. Task runs use
-				// this fail-closed implementation instead. The pure orchestrators
+				// Outside required sandbox mode, task runs use this fail-closed
+				// implementation instead of the SDK's direct proxy retry. Required
+				// mode retains the sandbox-aware WebFetch from the agent runtime.
+				// The pure orchestrators
 				// (mainagent, auto) never probe targets directly — they dispatch work
 				// to task agents — so they never receive WebFetch.
 				extra = append(extra, scopenet.NewTaskWebFetch(pg, runInfo.TaskID))
@@ -197,7 +199,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
 					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
 				} else {
-					cl, err = connectMCP(ctx, dial, priv)
+					cl, err = connectMCPForRun(ctx, dial, pg, priv)
 				}
 				if err != nil {
 					logMCPFailure(m.Name, "connect", err)
@@ -481,13 +483,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (msfconsole / interactive ssh login / REPLs like mysql, psql, python / password or yes/no prompts / nc reverse shells) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
 		runInfo := agent.RunInfoFrom(ctx)
-		// Task-scoped network isolation (Samuel): a task's Bash runs behind the
-		// task scope proxy so shell egress stays within the task's network.
+		// In sandbox=off, task Bash runs behind the task scope proxy. Required
+		// mode must preserve the Bash tool's task-runner execution boundary.
 		wrapNetwork := func(t actool.CoreTool) actool.CoreTool {
-			if t.Name() == "Bash" && runInfo.TaskID > 0 {
-				return scopenet.WrapBash(t, pg, runInfo.TaskID)
-			}
-			return t
+			return wrapTaskBashForNetwork(t, pg, runInfo.TaskID)
 		}
 		rows, err := pg.ListTools()
 		if err != nil {
@@ -604,6 +603,16 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		}
 		return out
 	})
+}
+
+// The required sandbox's Bash tool already routes commands through the task
+// runner. Replacing it with the local network namespace launcher would bypass
+// that execution boundary. The scoped host launcher is only for sandbox=off.
+func wrapTaskBashForNetwork(t actool.CoreTool, pg *db.DB, taskID int64) actool.CoreTool {
+	if t != nil && t.Name() == "Bash" && taskID > 0 && !agent.SandboxRequired() {
+		return scopenet.WrapBash(t, pg, taskID)
+	}
+	return t
 }
 
 func contains(ss []string, v string) bool {

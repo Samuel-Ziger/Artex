@@ -12,11 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/mcphttp"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // mcpClients closes the MCP connections of one run. A connection attempt can
@@ -80,7 +80,9 @@ func newLazyMCP(ctx context.Context, pg *db.DB, m *db.MCPServer, priv ExecPrivil
 	}
 	l := &lazyMCP{ctx: ctx, pg: pg, row: m, clients: clients,
 		current: func() *db.MCPServer { return currentMCP(pg, m) },
-		connect: func(ctx context.Context, m *db.MCPServer) (mcpClient, error) { return connectMCP(ctx, m, priv) }}
+		connect: func(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
+			return connectMCPForRun(ctx, m, pg, priv)
+		}}
 	for _, t := range cached {
 		l.tools = append(l.tools, newLazyMCPTool(t))
 	}

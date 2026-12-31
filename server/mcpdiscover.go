@@ -7,15 +7,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/mcp"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/mcphttp"
 	"github.com/BaaRai/NeuroArtex/scopenet"
-	"github.com/Autumn-27/norma/mcp"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // mcpClient is the shared surface of a connected MCP server (stdio, Streamable HTTP,
@@ -48,6 +49,22 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
+}
+
+// Every task MCP follows the task's execution boundary, including connections
+// opened later by a skill. A non-task connection retains the platform path.
+func connectMCPForRun(ctx context.Context, m *db.MCPServer, database *db.DB, priv ExecPrivilege) (mcpClient, error) {
+	if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+		return connectMCPForTask(ctx, m, database, taskID, priv)
+	}
+	if info, ok := agent.SandboxRunInfoFromContext(ctx); ok {
+		taskID, err := strconv.ParseInt(info.TaskID, 10, 64)
+		if err != nil || taskID <= 0 {
+			return nil, errors.New("identificador da tarefa inválido para MCP em sandbox")
+		}
+		return connectMCPForTask(ctx, m, database, taskID, priv)
+	}
+	return connectMCP(ctx, m, priv)
 }
 
 // sandboxBlocksStdioMCP reports whether this stdio MCP must not run on the
@@ -86,15 +103,28 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, jsonStrMap(m.Env)), args...)
 }
 
-// connectMCPForTask isolates local stdio MCP subprocesses. HexStrike starts its
-// backend and MCP adapter in the same task network namespace. Other listed
-// service bridges still need their host-side backend or the Codex service.
-func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, taskID int64) (mcpClient, error) {
+// connectMCPForTask sends stdio to the task runner in required sandbox mode.
+// With sandbox=off, local stdio MCP subprocesses use the task network namespace;
+// HexStrike starts its backend and MCP adapter there. Other listed service
+// bridges still need their host-side backend or the Codex service.
+func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, taskID int64, privileges ...ExecPrivilege) (mcpClient, error) {
+	if m == nil {
+		return nil, errors.New("servidor MCP inexistente")
+	}
+	priv := ExecPrivilege{}
+	if len(privileges) > 0 {
+		priv = privileges[0]
+	}
 	if taskID > 0 && (m.Transport == "http" || m.Transport == "sse") {
 		return nil, errors.New("MCP HTTP/SSE remoto indisponível em tarefas com proxy de escopo: o serviço remoto não passa pela rede isolada da tarefa")
 	}
+	if agent.SandboxRequired() {
+		// Required mode's stdio MCP client runs inside the task runner. Do not
+		// replace it with scopenet.Command, which starts a process on the panel.
+		return connectMCP(ctx, m, priv)
+	}
 	if taskID <= 0 || m.Transport != "stdio" || needsHostServiceNetwork(m.Name) {
-		return connectMCP(ctx, m, ExecPrivilege{})
+		return connectMCP(ctx, m, priv)
 	}
 	if m.Command == "" {
 		return nil, errors.New("transporte stdio não tem comando")
