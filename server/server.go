@@ -88,6 +88,12 @@ type Server struct {
 	sharedBrowserHeaded      bool
 	sharedBrowserLockTimeout time.Duration
 
+	// userProxies holds the live operator-driven capture proxies ("Burp with
+	// source map"), keyed by task id — one capture session per task at a time.
+	// See proxy_session.go.
+	userProxies     *userProxyManager
+	userProxiesOnce sync.Once
+
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
 	// pwdVersion is auth.password_version, a counter. Zero means no password
@@ -1206,6 +1212,7 @@ func (s *Server) apiRoutes() *apiMux {
 	mux := newAPIMux()
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
+	s.registerProxySessionRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
