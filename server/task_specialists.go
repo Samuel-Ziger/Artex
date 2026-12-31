@@ -37,6 +37,11 @@ func (s *Server) taskSpecialistTools() []actool.CoreTool {
 			}, "dispatch_id", "slot", "operation", "method", "url"), s.taskAccountHTTP),
 		roTool("get_task_account_traces", "Lê requisições e respostas sanitizadas de uma execução. O validador pode consultar o despacho de origem e repetir de modo controlado com sua própria sessão.",
 			objSchema(map[string]any{"dispatch_id": map[string]any{"type": "integer"}, "source_dispatch_id": map[string]any{"type": "integer"}}, "dispatch_id"), s.getTaskAccountTraces),
+		wrTool("task_head", "Faz uma requisição HTTP HEAD a uma URL no escopo da tarefa e devolve SOMENTE o status e cabeçalhos seguros (Content-Type, Content-Length, Last-Modified, ETag...). NUNCA retorna o corpo: é a trava de código do LOCATE-NOT-EXTRACT — prova que um arquivo está publicamente acessível sem baixar nem ler o conteúdo. Sem conta/credencial; exige host autorizado e consome orçamento de requisições.",
+			objSchema(map[string]any{
+				"dispatch_id": map[string]any{"type": "integer"},
+				"url":         strParam("URL absoluta no host autorizado da tarefa"),
+			}, "dispatch_id", "url"), s.taskLocateHead),
 		roTool("calculate_cvss", "Calcula CVSS 4.0 ou 3.1 de forma determinística a partir de um vetor justificado. A nota comercial fica separada do CVSS Base.",
 			objSchema(map[string]any{"vector": strParam("Vetor completo CVSS:4.0/... ou CVSS:3.1/...")}, "vector"), s.calculateCVSS),
 		wrTool("record_behavior_coverage", "Registra rota × método × papel × estado × tipo de teste, inclusive controle negativo ou motivo para não testar. Não cria achado.",
@@ -494,6 +499,8 @@ func (s *Server) seedTaskSpecialistTools() {
 		switch tool.Name() {
 		case "task_account_http", "get_task_account_traces":
 			bindings = accountAgents
+		case "task_head":
+			bindings = []string{"exposicao_pii"}
 		case "create_oast_probe", "list_oast_interactions":
 			bindings = oastAgents
 		case "record_behavior_coverage":
