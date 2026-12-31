@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX install script: 1) all-Docker  2) local build & run
+# Instalação padrão: Docker Compose. Use --local apenas para a compilação avançada.
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 
@@ -14,12 +14,12 @@ rand(){ head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
 BUILD_VERSION="dev"
 BUILD_REVISION=""
 
-# set_env replaces KEY=... in .env (or appends it) without touching other lines.
+# set_env substitui atribuições aceitas pelo Compose, inclusive export KEY = valor.
 set_env(){
   local key="$1" value="$2" tmp
   tmp="$(mktemp)"
   awk -v k="$key" -v v="$value" '
-    $0 ~ "^" k "=" { print k "=" v; found=1; next }
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" { print k "=" v; found=1; next }
     { print }
     END { if (!found) print k "=" v }
   ' .env > "$tmp"
@@ -27,12 +27,172 @@ set_env(){
   mv "$tmp" .env
 }
 
+# Lê apenas valores literais do .env; nunca executa o arquivo como shell.
+env_value(){
+  local key="$1" value
+  value="$(awk -v k="$key" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" {
+      v=$0
+      sub("^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=[[:space:]]*", "", v)
+      sub(/[[:space:]]+$/, "", v)
+    }
+    END { print v }
+  ' .env)"
+  case "$value" in
+    \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
+  esac
+  printf '%s' "$value"
+}
+
+legacy_project_in_this_checkout(){
+  local cid working_dir found=0 foreign=0
+  while IFS= read -r cid; do
+    working_dir="$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
+    if [ "$working_dir" = "$PWD" ]; then
+      found=1
+    else
+      foreign=1
+    fi
+  done < <(docker ps -a --filter 'label=com.docker.compose.project=artex' --format '{{.ID}}')
+  if [ "$found" = 1 ] && [ "$foreign" = 1 ]; then
+    die "O projeto Compose artex também contém contêineres de outro checkout. Corrija essa colisão de nomes antes de iniciar."
+  fi
+  [ "$found" = 1 ]
+}
+
+refuse_foreign_project(){
+  local project="$1" cid working_dir
+  while IFS= read -r cid; do
+    working_dir="$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
+    [ "$working_dir" = "$PWD" ] || die "O projeto Compose $project já tem contêineres de outro checkout. Escolha outro COMPOSE_PROJECT_NAME no .env."
+  done < <(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')
+}
+
+# Evita colisão com outros projetos Compose, inclusive um checkout antigo
+# chamado "artex". Os nomes ficam estáveis em reinicializações e atualizações.
+ensure_project_names(){
+  local project host_uid
+  project="$(env_value COMPOSE_PROJECT_NAME)"
+  if [ -z "$project" ]; then
+    if legacy_project_in_this_checkout; then
+      project=artex
+      warn "Instalação Compose antiga encontrada neste checkout; preservando o projeto artex"
+    else
+      project="artex-$(printf '%s' "$PWD" | cksum | awk '{print $1}')"
+      if docker volume inspect artex_pgdata >/dev/null 2>&1; then
+        warn "Volume artex_pgdata de outra instalação encontrado; esta cópia usará um projeto próprio e não tocará nesse volume"
+      fi
+    fi
+  fi
+  case "$project" in
+    *[!a-z0-9_-]*|'') die "COMPOSE_PROJECT_NAME inválido no .env: use apenas letras minúsculas, números, _ e -" ;;
+    [!a-z0-9]*) die "COMPOSE_PROJECT_NAME deve começar com letra minúscula ou número" ;;
+  esac
+  refuse_foreign_project "$project"
+  [ "$(env_value COMPOSE_PROJECT_NAME)" = "$project" ] || set_env COMPOSE_PROJECT_NAME "$project"
+  export COMPOSE_PROJECT_NAME="$project"
+  [ -n "$(env_value ARTEX_EGRESS_NET)" ] || set_env ARTEX_EGRESS_NET "${project}-egress-net"
+  [ -n "$(env_value ARTEX_CAPTURE_NET)" ] || set_env ARTEX_CAPTURE_NET "${project}-capture-net"
+  [ -n "$(env_value ARTEX_TASK_NET_PREFIX)" ] || set_env ARTEX_TASK_NET_PREFIX "${project}-task-"
+  case "$DOCKER_HOST_OS" in
+    MINGW*|MSYS*|CYGWIN*) host_uid=1000 ;;
+    *) host_uid="$(id -u)" ;;
+  esac
+  [ -n "$(env_value ARTEX_UID)" ] || set_env ARTEX_UID "$host_uid"
+  ok "Projeto Docker isolado: $project"
+}
+
+ensure_postgres_password(){
+  local password
+  password="$(env_value POSTGRES_PASSWORD)"
+  if [ -n "$password" ] && [ "$password" != "change-me-please" ]; then
+    return 0
+  fi
+  # Trocar a senha depois de inicializar o volume tornaria o banco inacessível.
+  if docker volume inspect "${COMPOSE_PROJECT_NAME}_pgdata" >/dev/null 2>&1 || \
+    [ -n "$(docker volume ls --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter 'label=com.docker.compose.volume=pgdata' --format '{{.Name}}')" ]; then
+    die "O volume PostgreSQL já existe, mas a senha no .env está vazia ou é o exemplo. Recupere a senha original antes de iniciar; o instalador não a troca automaticamente."
+  fi
+  set_env POSTGRES_PASSWORD "$(rand)"
+  ok "Senha aleatória do PostgreSQL salva no .env"
+}
+
+# Variáveis exportadas têm precedência sobre .env no Compose. Recusá-las evita
+# inicializar um banco com credenciais/projeto diferentes dos salvos no arquivo.
+refuse_ambient_compose_overrides(){
+  local key
+  for key in COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE \
+    POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB \
+    ARTEX_RUNNER_TOKEN ARTEX_SECRET_KEY ARTEX_RAG_PATH ARTEX_RAG_MCP_URL ARTEX_UID \
+    ARTEX_WORKER_IMAGE ARTEX_EGRESS_PROXY_IMAGE ARTEX_EGRESS_NET \
+    ARTEX_CAPTURE_NET ARTEX_TASK_NET_PREFIX; do
+    if [ "${!key+x}" = x ]; then
+      die "A variável $key está exportada no terminal e substituiria o .env no Compose. Remova-a do ambiente e configure-a no .env deste projeto."
+    fi
+  done
+}
+
+# O RAG é externo ao repositório. Só ativamos o perfil quando o MCP existe;
+# sem ele, o painel sobe normalmente e o MCP é semeado desativado.
+configure_optional_rag(){
+  local path profiles url
+  path="$(env_value ARTEX_RAG_PATH)"
+  profiles="$(env_value COMPOSE_PROFILES)"
+  url="$(env_value ARTEX_RAG_MCP_URL)"
+  if [ -n "$path" ] && [ -f "$path/mcp_server.py" ]; then
+    path="$(cd "$path" && pwd)"
+    set_env ARTEX_RAG_PATH "$path"
+    set_env ARTEX_RAG_MCP_URL 'http://rag:8890/mcp'
+    case ",$profiles," in
+      *,rag,*) ;;
+      *) profiles="${profiles:+$profiles,}rag" ;;
+    esac
+    [ "$(env_value COMPOSE_PROFILES)" = "$profiles" ] || set_env COMPOSE_PROFILES "$profiles"
+    export COMPOSE_PROFILES="$profiles"
+    ok "RAG habilitado: $path"
+    return 0
+  fi
+  case ",$profiles," in
+    *,rag,*) die "O perfil RAG está habilitado, mas ARTEX_RAG_PATH não contém mcp_server.py" ;;
+  esac
+  if [ "$url" = 'http://rag:8890/mcp' ]; then
+    set_env ARTEX_RAG_MCP_URL ''
+  fi
+  export COMPOSE_PROFILES="$profiles"
+  [ -z "$path" ] || warn "RAG não encontrado em $path; iniciando sem o MCP de pesquisa interna"
+}
+
+# Corrige somente os diretórios privados que uma execução local anterior pode
+# ter criado com UID do host. Não altera o restante dos dados do usuário.
+fix_private_data_ownership(){
+  if [ -d data/transcripts ] || [ -d data/noa ]; then
+    # A expansão de $dir ocorre no shell do contêiner, não no instalador.
+    # shellcheck disable=SC2016
+    "${COMPOSE_CMD[@]}" run --rm --no-deps --user 0:0 --entrypoint /bin/sh artex -c \
+      'for dir in /app/data/transcripts /app/data/noa; do if [ -d "$dir" ]; then chown 0:0 "$dir" && chmod 0700 "$dir"; fi; done'
+  fi
+}
+
+wait_for_panel(){
+  local attempt
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if "${COMPOSE_CMD[@]}" exec -T artex curl -fsS --max-time 3 \
+      http://127.0.0.1:8787/api/health >/dev/null 2>&1; then
+      ok "ARTEX respondeu em http://127.0.0.1:8787"
+      return 0
+    fi
+    sleep 2
+  done
+  "${COMPOSE_CMD[@]}" ps >&2 || true
+  die "O painel não ficou saudável. Veja: ${COMPOSE_CMD[*]} logs --tail=80 artex (não compartilhe o token de configuração)."
+}
+
 # stamp_version records the commit the image or binary is built from. Without it
 # docker-compose.yml passes ARTEX_VERSION=dev and every local install reports the
 # same meaningless version in the UI and the startup banner.
 stamp_version(){
   if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    warn "not a git working copy: leaving ARTEX_VERSION in .env unchanged"
+    warn "Sem cópia Git: ARTEX_VERSION no .env foi preservado"
     return 0
   fi
   BUILD_VERSION="$(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
@@ -41,7 +201,7 @@ stamp_version(){
     set_env ARTEX_VERSION "$BUILD_VERSION"
     [ -n "$BUILD_REVISION" ] && set_env ARTEX_REVISION "$BUILD_REVISION"
   fi
-  ok "Build identity: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
+  ok "Versão da compilação: ${BUILD_VERSION}${BUILD_REVISION:+ (${BUILD_REVISION:0:12})}"
 }
 # normalize_env rewrites a CRLF .env as LF. A Windows checkout with
 # core.autocrlf=true materializes CRLF, and every value then carries a trailing
@@ -51,7 +211,7 @@ normalize_env(){
   [ -f .env ] || return 0
   grep -q $'\r' .env 2>/dev/null || return 0
   sed -i.bak 's/\r$//' .env && rm -f .env.bak
-  ok ".env converted from CRLF to LF"
+  ok ".env convertido de CRLF para LF"
 }
 
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
@@ -63,14 +223,14 @@ normalize_env(){
 # Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
-  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+  if grep -Eq "^[[:space:]]*(export[[:space:]]+)?ARTEX_RUNNER_TOKEN[[:space:]]*=[[:space:]]*([^#]*[$][(]|'[^']*[$][{])" .env; then
     set_env ARTEX_RUNNER_TOKEN "$(rand)"
-    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    warn "ARTEX_RUNNER_TOKEN no .env continha uma expressão não expandida: o token foi regenerado. Atualize qualquer runner externo com o novo valor."
     return 0
   fi
-  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?ARTEX_RUNNER_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
-  ok "ARTEX_RUNNER_TOKEN generated"
+  ok "Token do runner gerado no .env"
 }
 
 # json_str prints $1 as a JSON string literal: backslash, double quote and the
@@ -113,14 +273,14 @@ ensure_docker(){
   local need_compose="${1:-1}"
   if command -v docker >/dev/null 2>&1; then
     if [ "$need_compose" = "0" ]; then
-      ok "docker detected"; return
+      ok "Docker detectado"; return
     fi
     if detect_compose; then
-      ok "docker and ${COMPOSE_CMD[*]} detected"; return
+      ok "Docker e ${COMPOSE_CMD[*]} detectados"; return
     fi
     die "docker detected, but Compose v2 ('docker compose' plugin or standalone 'docker-compose' v2) was not found; install Docker Compose v2 and retry: https://docs.docker.com/compose/install/"
   fi
-  warn "docker not detected"
+  warn "Docker não encontrado"
   case "$(uname -s)" in
     Linux)
       if [ "$(ask 'Install Docker automatically? (y/n)' y)" = y ]; then
@@ -151,7 +311,10 @@ ensure_docker(){
 install_docker_linux(){
   local id="" id_like=""
   if [ -r /etc/os-release ]; then
+    # Arquivo do próprio host; ShellCheck não precisa seguir o conteúdo.
+    # shellcheck disable=SC1091
     id="$(. /etc/os-release && echo "${ID:-}")"
+    # shellcheck disable=SC1091
     id_like="$(. /etc/os-release && echo "${ID_LIKE:-}")"
   fi
   case "$id" in
@@ -328,60 +491,73 @@ ensure_docker_engine(){
   resolve_docker_sock
 }
 
-# use_desktop_overlay_on_windows layers docker-compose.desktop.yml, without which
-# Docker Desktop's bind mounts fail the agent isolation self-test (see README,
-# "Docker Desktop on Windows and macOS"). COMPOSE_FILE in .env keeps the overlay
-# for update.sh and manual compose commands too.
-use_desktop_overlay_on_windows(){
+# O Docker Desktop precisa de volumes nativos para data, keys e skills. O
+# separador de COMPOSE_FILE é ; no Windows e : no macOS/Linux.
+use_desktop_overlay(){
+  local separator label ctx_host
   case "$DOCKER_HOST_OS" in
-    MINGW*|MSYS*|CYGWIN*) ;;
+    MINGW*|MSYS*|CYGWIN*) separator=';'; label='Windows' ;;
+    Darwin) separator=':'; label='macOS' ;;
+    Linux)
+      ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
+      case "$ctx_host" in
+        */.docker/desktop/docker.sock) separator=':'; label='Linux' ;;
+        *) return 0 ;;
+      esac ;;
     *) return 0 ;;
   esac
   # Every form Compose's .env parser accepts, so an existing selection is kept.
   local assignment='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
   if ! grep -Eq "$assignment" .env 2>/dev/null; then
-    # A host key means a bind-mount deployment already ran here; the overlay's empty
-    # volumes would leave it without its secret key and data.
-    if [ -n "$(ls -A keys 2>/dev/null)" ]; then
-      warn "existing ./keys found: not switching to docker-compose.desktop.yml; seed its volumes first (README, \"Docker Desktop on Windows and macOS\"), then set COMPOSE_FILE in .env"
-      return 0
+    # Trocar binds com dados por volumes vazios ocultaria o banco local e as chaves.
+    if [ -n "$(ls -A keys 2>/dev/null)" ] || [ -n "$(ls -A data 2>/dev/null)" ]; then
+      die "Há dados ou chaves locais neste checkout. Migre ./data e ./keys para os volumes do Docker Desktop antes de ativar docker-compose.desktop.yml manualmente; veja INSTALL.md."
     fi
     # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
-    set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
+    set_env COMPOSE_FILE "'docker-compose.yml${separator}docker-compose.desktop.yml'"
   fi
-  ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
+  ok "Docker Desktop no $label: usando docker-compose.desktop.yml"
 }
 
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
+  [ "$(id -u)" != 0 ] || die "Execute ./install.sh sem sudo, com seu usuário autorizado a usar Docker. O root é usado apenas dentro do contêiner."
+  [ ! -L .env ] || die "O .env é um link simbólico; use um arquivo local para não alterar outro projeto."
+  [ "${COMPOSE_FILE+x}" != x ] || die "COMPOSE_FILE está definido no terminal. Remova essa variável e configure os arquivos Compose no .env deste projeto."
+  [ "${COMPOSE_PATH_SEPARATOR+x}" != x ] || die "COMPOSE_PATH_SEPARATOR está definido no terminal; remova essa variável antes de instalar."
+  refuse_ambient_compose_overrides
   ensure_docker
   ensure_buildx
   ensure_docker_engine
-  normalize_env
   if [ ! -f .env ]; then
-    cp .env.example .env 2>/dev/null || true
-    local pw key
-    pw="$(ask 'Postgres password (press Enter to generate randomly)' "$(rand)")"
-    key="$(ask 'ANTHROPIC_API_KEY (may be empty, configure later in the UI)' '')"
-    sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(sed_repl "$pw")|" .env
-    sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=$(sed_repl "$key")|" .env
-    rm -f .env.bak
-    normalize_env
-    ok ".env generated (POSTGRES_PASSWORD set)"
+    (umask 077; cp .env.example .env)
+    ok ".env criado"
   else
-    info "reusing existing .env"
+    info "Reutilizando .env existente"
   fi
+  normalize_env
+  chmod 600 .env
+  ensure_project_names
+  ensure_postgres_password
+  configure_optional_rag
   stamp_version
   ensure_runner_token
   persist_docker_sock
-  use_desktop_overlay_on_windows
-  info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build artex artex-runner
+  use_desktop_overlay
+  "${COMPOSE_CMD[@]}" config --quiet || die "Configuração Compose inválida; confira o .env e sua versão do Compose (requer v2.20 ou superior)"
+  info "Compilando painel, runner, HexStrike e imagens isoladas de tarefas..."
+  "${COMPOSE_CMD[@]}" build artex artex-runner hexstrike
+  if [[ ",${COMPOSE_PROFILES:-}," == *,rag,* ]]; then
+    "${COMPOSE_CMD[@]}" build rag
+  fi
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
-  info "starting..."
-  "${COMPOSE_CMD[@]}" up -d
-  ok "started → http://localhost:8787"
-  info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
+  fix_private_data_ownership
+  info "Iniciando serviços..."
+  "${COMPOSE_CMD[@]}" up -d --no-build
+  wait_for_panel
+  info "Primeiro acesso: abra http://127.0.0.1:8787/setup e crie a senha."
+  info "Token de configuração: ${COMPOSE_CMD[*]} logs artex | grep 'Setup token for the /setup page'"
+  info "Após o login, cadastre uma LLM em Sistema → LLM."
 }
 
 # ── 2) Local build & run ──────────────────────────────
@@ -466,13 +642,13 @@ JSON
   ./artex
 }
 
-echo "=============================="
-echo "  ARTEX Install"
-echo "  1) All-Docker install"
-echo "  2) Run locally (go build)"
-echo "=============================="
-case "$(ask 'Choose' 1)" in
-  1) install_docker ;;
-  2) install_local ;;
-  *) die "invalid choice" ;;
+case "${1:---docker}" in
+  --docker|docker) install_docker ;;
+  --local|local) install_local ;;
+  --help|-h)
+    printf 'Uso: ./install.sh [--docker|--local]\n'
+    printf 'Sem argumento, instala e inicia todo o ARTEX com Docker Compose.\n'
+    printf 'A opção --local é avançada e exige configurar o isolamento do executor.\n'
+    ;;
+  *) die "Opção inválida. Use ./install.sh --help" ;;
 esac

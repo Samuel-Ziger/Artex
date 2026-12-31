@@ -322,11 +322,14 @@ WORKDIR /app
 RUN groupadd --gid 10001 artex-exec \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
        --shell /usr/sbin/nologin artex-exec
-# Artex (Samuel): o conteiner roda como client01 (USER client01 no fim) e precisa
-# das dependencias Python dos MCPs embarcados (browser/hexstrike).
+# O UID client01 é usado para arquivos montados. No Compose, o servidor inicia
+# como root para reduzir processos de agentes ao UID 10001 e passar no teste de
+# isolamento; USER client01 continua como padrão para usos diretos da imagem.
+# Os MCPs embarcados (browser/hexstrike) precisam das dependências Python.
 ARG ARTEX_UID=1000
 RUN pip install --no-cache-dir --break-system-packages 'mcp>=1.0,<2' 'requests>=2.31,<3' \
-    && useradd -m -u "${ARTEX_UID}" client01
+    && useradd -m -u "${ARTEX_UID}" client01 \
+    && chmod 0700 /home/client01
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM

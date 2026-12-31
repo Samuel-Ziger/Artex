@@ -11,7 +11,7 @@ Backend em Go · interface em Next.js · dados em PostgreSQL
 
 A interface e as respostas geradas usam **português do Brasil por padrão**. Em **Sistema → Configurações → Idioma de exibição**, também é possível escolher inglês, coreano, chinês, espanhol ou japonês.
 
-Português · [한국어](README.ko.md) · [中文](README.zh.md) · [Español](README.es.md) · [日本語](README.ja.md)
+Documentação principal em português do Brasil.
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8.svg)](https://go.dev)
@@ -25,7 +25,7 @@ Português · [한국어](README.ko.md) · [中文](README.zh.md) · [Español](
 >
 > Use este projeto **somente em ambientes próprios ou com autorização explícita por escrito**, dentro do escopo combinado. O ARTEX pode automatizar reconhecimento, exploração e outras etapas de um teste de segurança; o uso indevido pode causar danos reais.
 >
-> Não execute varreduras, sondagens ou exploração em sistemas de terceiros sem permissão. Para aprender e validar o funcionamento, use laboratórios isolados, como OWASP Juice Shop ou DVWA. Consulte o [guia de defesa e detecção](docs/defense-en.md), em inglês, e a seção [Licença e responsabilidade](#licença-e-responsabilidade).
+> Não execute varreduras, sondagens ou exploração em sistemas de terceiros sem permissão. Para aprender e validar o funcionamento, use laboratórios isolados, como OWASP Juice Shop ou DVWA. Consulte o [material de defesa e detecção](detections/README.md) e a seção [Licença e responsabilidade](#licença-e-responsabilidade).
 
 O ARTEX coordena agentes baseados em modelos de linguagem para **dividir objetivos, usar ferramentas e registrar ativos, fatos e vulnerabilidades em grafos**. O backend em Go pode incorporar a interface Next.js em um único executável. O PostgreSQL armazena os dados da aplicação.
 
@@ -46,10 +46,10 @@ Esta edição deriva do projeto [Autumn-27/ARTEX](https://github.com/Autumn-27/A
 ## Recursos desta edição
 
 - **Saída em vários idiomas:** português do Brasil por padrão, com cinco outros idiomas selecionáveis. Comandos, URLs, código e logs brutos mantêm sua forma original para preservar as evidências.
-- **Provedores de modelo:** chaves de API, endpoints compatíveis com OpenAI e conexão de um plano ChatGPT elegível por OAuth. Consulte o [guia de integração com o plano ChatGPT](docs/chatgpt-plan-integration.md).
+- **Provedores de modelo:** chaves de API, endpoints compatíveis com OpenAI e conexão de um plano ChatGPT elegível por OAuth. O cadastro e o teste de conexão ficam em **Sistema → LLM**.
 - **Codex CLI para modelos Sol:** o provedor `codex-cli` usa a instalação local do Codex, permite o nível de esforço `ultra` e solicita Daybreak Blue nas execuções dos agentes. A disponibilidade efetiva depende da conta e do Codex CLI instalados. As skills e os servidores MCP configurados no Codex podem ser consultados por ele; as ferramentas do ARTEX continuam sendo executadas e registradas pelo ARTEX.
 - **Claude Code e OpenRouter:** perfis `claude-cli` usam a sessão autenticada do Claude Code, com seleção de Mythos 5.1, Mythos 5.2, Opus 5 e Sonnet 5. O acesso a recursos de segurança depende da conta Anthropic. Perfis `openrouter` aceitam chave, URL e identificador de modelo configurados na interface.
-- **RAG e HexStrike:** o Compose inicia serviços isolados para o RAG local, em modo somente leitura, e para o HexStrike. Os agentes Pesquisa Interna e Steroids recebem apenas o MCP correspondente.
+- **RAG e HexStrike:** o Compose inicia o HexStrike e pode ativar o RAG local em um serviço isolado, com os arquivos montados somente para leitura. Os agentes Pesquisa Interna e Steroids recebem apenas o MCP correspondente.
 - **Versões e CVEs candidatas:** ao encontrar um serviço ou aplicação numa tarefa ativa, o agente Reconhecimento de versões registra produto, versão, distribuição, revisão do pacote, método, evidência, data e confiança por campo. Uma nova observação aciona o agente Inteligência de CVEs, que consulta boletins do fornecedor e da distribuição antes de correlacionar CVE.org, NVD e OSV. O CISA KEV só altera a prioridade. As candidatas aparecem no painel do ativo e geram uma pista para o planejador quando há uma condição concreta a verificar. Uma CVE candidata não é uma vulnerabilidade confirmada; somente o worker pode registrar um achado após reproduzir a falha. PoCs públicas ficam como referência, sem execução automática. Tarefas pausadas não recebem novas análises.
 - **Observabilidade e defesa:** grafos de ativos e exploração, histórico das etapas, guia de defesa, regras de detecção e indicadores.
 
@@ -68,59 +68,71 @@ Esta edição integra o motor ofensivo do NeuroArtex: além das ~50 ferramentas 
 
 ## Capturas de tela
 
-As imagens abaixo mostram a interface em inglês com dados fictícios de um laboratório local. A interface pode ser alterada para português nas configurações.
+As imagens abaixo mostram telas de uma execução de exemplo. A interface pode ser alterada para português nas configurações.
 
 <p align="center">
-  <img src="screenshots/en/dashboard.png" width="900" alt="Visão geral do painel"><br>
-  <sub><b>Painel:</b> tarefas, achados, ativos, consumo de tokens e atividade.</sub>
+  <img src="screenshots/tasks.png" width="900" alt="Lista de tarefas"><br>
+  <sub><b>Tarefas:</b> objetivos, progresso e estado das execuções.</sub>
 </p>
 
 <p align="center">
-  <img src="screenshots/en/findings.png" width="900" alt="Lista de achados"><br>
+  <img src="screenshots/findings.png" width="900" alt="Lista de achados"><br>
   <sub><b>Achados:</b> resultados por gravidade, estado, ativo e tarefa, com exportação em CSV.</sub>
 </p>
 
 <p align="center">
-  <img src="screenshots/en/chat.png" width="900" alt="Conversa durante a execução"><br>
+  <img src="screenshots/chat.png" width="900" alt="Conversa durante a execução"><br>
   <sub><b>Conversa:</b> acompanhamento da execução e envio de orientações ao agente.</sub>
 </p>
 
-As capturas da interface original em chinês estão no [README em chinês](README.zh.md#截图预览).
+O [grafo de exploração](screenshots/graph.png) mostra a relação entre ativos, intenções, fatos e achados.
 
 ## Instalação e primeira execução
 
-### Opção 1: Docker Compose
+### Instalação em um comando
 
-Requisitos: Docker e Docker Compose. O Compose compila as imagens locais (ARTEX, RAG e HexStrike) a partir do código — a imagem do ARTEX é construída em múltiplos estágios (frontend Next.js e binário Go), sem binário pré-compilado no contexto do build. Confira `ARTEX_RAG_PATH` no `.env`.
-
-```bash
-git clone https://github.com/BaaRai/NeuroArtex.git
-cd NeuroArtex
-cp .env.example .env
-# Defina uma senha forte em POSTGRES_PASSWORD e confira ARTEX_RAG_PATH no .env.
-docker compose up -d --build
-docker compose logs artex
-```
-
-Abra `http://localhost:8787`. Na primeira visita, crie a senha do administrador em `/setup` usando o token mostrado nos logs (`docker compose logs artex`). O serviço escuta apenas em `127.0.0.1` por padrão. As pastas `./data`, `./skills` e `./.secrets` ficam no host e persistem quando o contêiner é recriado.
-
-O Compose usa um PostgreSQL próprio no volume `pgdata`. Se você já usa um banco PostgreSQL externo com tarefas, ajuste a conexão antes de substituir a instalação atual; não inicie uma segunda instância do ARTEX sobre o mesmo banco. A pasta do RAG é montada somente para leitura em `/opt/rag`, e seu MCP fica acessível apenas na rede privada do Compose.
-
-### Opção 2: compilar este código
-
-Requisitos: Go, Node.js/npm e PostgreSQL. Inicie um banco local ou use `docker compose up -d postgres`; configure a conexão com `ARTEX_PG_DSN` ou em `config.json`. Para gerar o executável com a interface integrada:
+Requisitos: Docker Engine com acesso ao socket local, Docker Compose **v2.20 ou superior**, Buildx e espaço livre para compilar as imagens (recomendamos 15 GB na primeira instalação). Execute como seu usuário normal, com acesso ao Docker; **não use `sudo` no instalador**. O instalador não altera outros projetos Docker nem aceita variáveis exportadas que substituam as credenciais e o nome do projeto salvos no `.env`.
 
 ```bash
-cd web && npm ci && npm run build:static && cd ..
-rm -rf server/webui/dist && mkdir -p server/webui/dist
-cp -a web/out/. server/webui/dist/
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-./start.sh
+git clone https://github.com/Samuel-Ziger/Artex.git
+cd Artex
+./install.sh
 ```
 
-O `npm ci` precisa instalar as dependências de desenvolvimento. Se `NODE_ENV=production` estiver definido, use `npm ci --include=dev`. O `start.sh` (`start.bat` no Windows) supervisiona o processo e oferece suporte à atualização pela interface. A aplicação fica em `http://localhost:8787`.
+O `install.sh` cria um `.env` privado, gera senha aleatória para o PostgreSQL e token do runner, usa nomes próprios para o projeto, as redes e as imagens, compila o painel com a interface integrada e constrói as imagens do runner, worker, proxy de saída e HexStrike. Em seguida inicia os serviços e só conclui quando `/api/health` responde. Uma nova execução preserva a senha, o token, o banco e os dados existentes.
 
-Para usar **Sol, Ultra e Daybreak** com esta compilação, instale o Codex CLI na máquina que executa o ARTEX e faça login com a mesma conta de sistema operacional do serviço. Em **Sistema → LLM**, crie um perfil no formato **Codex CLI (Sol · Daybreak Blue)**, escolha um modelo Sol disponível, defina o esforço `ultra`, teste a conexão e ative o perfil. O ARTEX aceita `gpt-6-sol` e `gpt-5.6-sol` nesse provedor; a execução solicita Daybreak Blue ao Codex CLI. Os MCPs e as skills devem estar configurados para essa mesma instalação do Codex.
+O **RAG é opcional**. Para ativar seu MCP, defina `ARTEX_RAG_PATH` no `.env` com o caminho do projeto que contém `mcp_server.py` e execute `./install.sh` novamente. O instalador valida o arquivo, habilita o perfil `rag`, compila o serviço e monta o diretório somente para leitura. Sem esse caminho, o ARTEX inicia normalmente e mantém a pesquisa interna desativada.
+
+No Docker Desktop para macOS, Windows ou Linux, o instalador seleciona o arquivo `docker-compose.desktop.yml`, que usa volumes nativos para dados, chaves e skills. Se `./data` ou `./keys` já contiverem arquivos de uma execução anterior, ele para antes de iniciar: consulte a [migração para volumes do Desktop](INSTALL.md#docker-desktop-on-windows-and-macos) para preservar esses arquivos.
+
+### Primeiro acesso
+
+Abra <http://127.0.0.1:8787/setup>. A página **`/setup` cria a senha inicial do administrador**; ela não instala programas. Consulte o token gerado no seu terminal, sem enviá-lo a ninguém:
+
+```bash
+docker compose logs artex | grep 'Setup token for the /setup page'
+```
+
+Depois do login, cadastre e teste ao menos uma LLM em **Sistema → LLM**. Sem uma LLM configurada, o painel abre, mas o motor de tarefas fica ocioso. O arquivo `setup.sh` existe por compatibilidade e chama o mesmo `install.sh`; o instalador recomendado é `./install.sh`.
+
+### Iniciar, conferir e parar
+
+Dentro da pasta do projeto:
+
+```bash
+docker compose up -d --no-build       # iniciar novamente, sem recompilar
+docker compose ps                     # estado dos serviços
+curl -fsS http://127.0.0.1:8787/api/health
+docker compose down                   # parar; preserva os volumes e dados
+```
+
+O painel escuta em `127.0.0.1:8787`. O PostgreSQL usa um volume próprio; `./data`, `./keys`, `./skills` e `./.secrets` persistem no host. Nunca use `docker compose down -v` se quiser manter o banco. Para atualizar o código e todas as imagens, atualize o checkout e execute `./install.sh` novamente.
+
+### Compilação local avançada
+
+O binário local exige Go, Node.js/npm, PostgreSQL e Linux com isolamento dos agentes. O processo precisa iniciar como root para reduzir os agentes ao UID 10001, e esse UID precisa conseguir percorrer o caminho do executável. Em uma pasta pessoal com permissão `0700`, `sudo ./start.sh` ainda pode falhar com `Permission denied`. A instalação Docker acima já configura o usuário do contêiner e corrige os diretórios privados. Consulte [INSTALL.md](INSTALL.md) antes de usar `./install.sh --local` ou iniciar o binário diretamente.
+
+Para usar **Sol, Ultra e Daybreak**, autentique o Codex CLI no usuário do host que executa o Compose; a imagem Docker já inclui o CLI e monta a sessão de `~/.codex`. Em instalação local, instale e autentique o CLI no usuário que executa o serviço. Em **Sistema → LLM**, crie um perfil no formato **Codex CLI (Sol · Daybreak Blue)**, escolha um modelo Sol disponível, defina o esforço `ultra`, teste a conexão e ative o perfil. O ARTEX aceita `gpt-6-sol` e `gpt-5.6-sol` nesse provedor; a execução solicita Daybreak Blue ao Codex CLI. Os MCPs e as skills devem estar configurados para essa mesma instalação do Codex.
 
 Para usar **Claude Code**, autentique o CLI com a conta que executa o serviço e crie perfis `claude-cli` em **Sistema → LLM**. Selecione Mythos 5.1 (`claude-mythos-5-1`), Mythos 5.2 (`claude-mythos-5-2`), Opus 5 ou Sonnet 5 e teste cada perfil. O ARTEX não altera a elegibilidade de acesso de segurança da conta Anthropic. Para **OpenRouter**, crie um perfil `openrouter`, informe a chave e o identificador exato do modelo desejado. Para **DeepSeek**, escolha `DeepSeek API`, informe a chave, teste o modelo `deepseek-flash` ou outro identificador disponível e ative o perfil quando quiser usá-lo como padrão. A URL inicial é `https://api.deepseek.com`; a chave também pode vir de `DEEPSEEK_API_KEY` no ambiente. Agentes sem perfil vinculado usam o perfil global padrão.
 
@@ -150,7 +162,7 @@ O banco pode ser configurado em `config.json` ou pela variável `ARTEX_PG_DSN`:
 
 Para usar provedores com chave de API, defina `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY` no ambiente, ou cadastre o perfil em **Sistema → LLM**. As variáveis opcionais `ARTEX_LLM_PROVIDER`, `ARTEX_LLM_MODEL`, `ARTEX_LLM_BASE_URL` e `ARTEX_LLM_PROXY` ajustam o provedor padrão. Para modelos externos compatíveis com OpenAI, configure a URL base correspondente.
 
-Um plano ChatGPT elegível pode ser conectado por **Sistema → LLM → Continuar com ChatGPT**, sem chave de API. A autenticação, o armazenamento local das credenciais e as limitações desse modo estão no [guia de integração](docs/chatgpt-plan-integration.md).
+Um plano ChatGPT elegível pode ser conectado por **Sistema → LLM → Continuar com ChatGPT**, sem chave de API. A sessão OAuth fica em `./.secrets`, fora do Git; a disponibilidade de modelos e recursos depende da conta conectada.
 
 ### Idioma e agentes
 
@@ -164,7 +176,7 @@ Modelos com canal de raciocínio podem consumir muitos tokens antes de produzir 
 - **Endereço:** `-addr` controla a interface e a API; o padrão local é `127.0.0.1:8787`. `-proxy` controla o proxy de captura de tráfego (porta 8788). Para acesso de outras máquinas, configure explicitamente o endereço ou `ARTEX_BIND_ADDR=0.0.0.0` no Compose após concluir a configuração inicial.
 - **Sessões:** mudar a senha invalida os tokens anteriores. Depois de recuperar uma conta comprometida, revise também ferramentas, MCPs, perfis LLM e notificações.
 - **CORS:** `ARTEX_CORS_ORIGINS` define as origens permitidas para chamadas de navegador à API. A interface integrada usa a mesma origem e normalmente não precisa dessa variável.
-- **HTTPS:** ao publicar a aplicação, mantenha a porta 8787 interna e exponha somente a porta 443 por um proxy reverso. Desative o buffering do fluxo SSE para que a atividade apareça em tempo real. Há um [exemplo de Nginx](README.zh.md#反向代理部署https--只开放-443) no README em chinês.
+- **HTTPS:** ao publicar a aplicação, mantenha a porta 8787 interna e exponha somente a porta 443 por um proxy reverso. Desative o buffering do fluxo SSE para que a atividade apareça em tempo real.
 
 ## Arquitetura
 
@@ -196,13 +208,13 @@ O motor reage às mudanças nos grafos: desperta o planejador, distribui as inte
 
 O repositório inclui material para equipes de defesa observarem e responderem à atividade de agentes autônomos:
 
-- [Guia de defesa e detecção](docs/defense-en.md), em inglês, e [versão em coreano](docs/defense-ko.md): indicadores, medidas de proteção, exemplos de regras e resposta a incidentes.
+- [Guia de defesa e detecção](detections/README.md) e [versão em coreano](detections/README.ko.md): indicadores, medidas de proteção, exemplos de regras e resposta a incidentes.
 - [Regras de detecção](detections/): Sigma para logs e SIEM, Suricata para tráfego de rede e uma [camada MITRE ATT&CK](detections/attack/).
 - [Indicadores legíveis por máquina](detections/indicators/): CSV e evento MISP com a origem de cada indicador.
 - [Triagem de host](detections/triage/artex_host_triage.py): script de leitura para investigar uma máquina suspeita sem depender de SIEM.
 - [Testes das detecções](detections/tests/): verificam regras, indicadores e o script de triagem.
 
-Para contribuir com regras, consulte as [orientações de contribuição](CONTRIBUTING.en.md#contributing-detection-rules-and-detection-tests), em inglês.
+Para contribuir com regras, consulte as [orientações de contribuição](CONTRIBUTING.md).
 
 ## Desenvolvimento
 
@@ -212,7 +224,7 @@ go test ./...               # testes do backend
 cd web && npm run dev       # interface com atualização automática
 ```
 
-Sem `-tags embedui`, `go run ./cmd/artex` não incorpora a interface. Para uma prévia sem backend, execute `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`. O [histórico de mudanças](CHANGELOG.en.md) e o [README em chinês](README.zh.md#开发) trazem mais detalhes do projeto de origem.
+Sem `-tags embedui`, `go run ./cmd/artex` não incorpora a interface. Para uma prévia sem backend, execute `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`. Consulte o [histórico de mudanças](CHANGELOG.md).
 
 ## Licença e responsabilidade
 
@@ -236,5 +248,4 @@ Esta edição une o guia e as adaptações em português do Brasil do ARTEX (Sam
 - [ARTEX-Ultra](https://github.com/markmini1234/ARTEX-Ultra) — regras de detecção, atualização automática, compose reforçado.
 - [artex-arsenal-kit](https://github.com/JoasASantos/artex-arsenal-kit) — skills ofensivas, adaptadores C2 e ferramentas.
 - [NeuroSploit](https://github.com/JoasASantos/NeuroSploit) — 533 definições de agentes ofensivos.
-- Documentação original em chinês: [README.zh.md](README.zh.md).
 - SDK dos agentes: [Autumn-27/norma](https://github.com/Autumn-27/norma).

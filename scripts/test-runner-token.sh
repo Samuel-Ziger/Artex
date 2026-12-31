@@ -117,6 +117,22 @@ run_suite(){
   kept "dollar sign that opens nothing" 'pa$$word-cost$'
   kept "command only in an inline comment" 'aB3dE6gH9jK2 # made with $(openssl rand -hex 32)'
 
+  # Compose accepts export and spaces around '='. An existing token in either
+  # form must not be replaced or duplicated during a reinstall/update.
+  local assignment
+  for assignment in 'export ARTEX_RUNNER_TOKEN=aB3dE6gH9jK2mN5pQ8sT1vW4' \
+    '  ARTEX_RUNNER_TOKEN = aB3dE6gH9jK2mN5pQ8sT1vW4'; do
+    prepare 'placeholder'
+    sed -i "s/^ARTEX_RUNNER_TOKEN=.*/$assignment/" "$work/case/.env"
+    cp "$work/case/.env" "$work/before"
+    run_token
+    if [ "$rc" -eq 0 ] && [ -z "$out" ] && cmp -s "$work/before" "$work/case/.env"; then
+      ok_case "existing assignment preserved: $assignment"
+    else
+      bad_case "existing assignment changed: $assignment"
+    fi
+  done
+
   # An empty value still gets its token, with the ordinary note.
   prepare ''
   run_token
@@ -125,8 +141,8 @@ run_suite(){
     ''|*[!A-Za-z0-9]*) problems="$problems, no generated token in .env" ;;
   esac
   case "$out" in
-    *unexpanded*) problems="$problems, announced as an unexpanded token" ;;
-    *"ARTEX_RUNNER_TOKEN generated"*) ;;
+    *unexpanded*|*"expressão não expandida"*) problems="$problems, announced as an unexpanded token" ;;
+    *"Token do runner gerado no .env"*) ;;
     *) problems="$problems, the ordinary note is missing" ;;
   esac
   if [ -z "$problems" ]; then ok_case "empty value: generated"; else bad_case "empty value: generated:${problems#,}"; fi

@@ -1,5 +1,7 @@
 # Install ARTEX
 
+[Guia principal em português](README.md#instalação-e-primeira-execução).
+
 [English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
 
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
@@ -8,13 +10,13 @@ add it later in the UI.
 
 | Path | Needs | Use it when |
 | --- | --- | --- |
-| One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| One-command script | Docker with Compose v2.20+ and buildx | You want to install and start the full stack |
+| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2.20+, buildx | You want to see and control every step |
 | Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
 
-- Docker Engine with the Compose v2 plugin and the buildx plugin. Docker Desktop includes both.
+- Docker Engine with Compose v2.20+ and the buildx plugin. Docker Desktop includes both.
   The checkout build stops at `failed to parse platform` when buildx is missing.
 - Rootless Podman works for the container engine when its API socket is reachable as a Unix socket.
   The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
@@ -28,16 +30,24 @@ add it later in the UI.
   **System, LLM**.
 - Ports 8787 (console) and 8788 (recording proxy) free on the host.
 
-## Option 1: one-click script, recommended
+## Option 1: one-command script, recommended
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/Samuel-Ziger/Artex.git
+cd Artex
 ./install.sh
 ```
 
-Choose **1) all-Docker**. The script creates `.env`, starts the stack and prints the URL. It can
-also install Docker on supported Linux distributions.
+Run it as your regular Docker-enabled user, without `sudo`. The script creates a private `.env`,
+generates the PostgreSQL password and runner token, uses a project name, networks and image tags unique to this
+checkout, builds the panel and every task image, starts the stack and checks `/api/health`. Running
+it again preserves existing credentials and data. Exported shell variables that could override
+the saved Compose identity and credentials are rejected. It can also install Docker on supported Linux
+distributions. `setup.sh` only forwards to this same installer; `/setup` is the web page for setting
+the initial administrator password.
+
+The external RAG is optional. Set `ARTEX_RAG_PATH` in `.env` to a directory with `mcp_server.py` and
+run `./install.sh` again to build and enable its MCP. Without it, ARTEX still starts.
 
 Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time setup token printed
 at startup:
@@ -49,14 +59,19 @@ docker compose logs artex | grep "Setup token"
 ## Option 2: Docker Compose manual
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
-[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
-# set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
-# (openssl rand -hex 32)
-docker compose build artex artex-runner
+git clone https://github.com/Samuel-Ziger/Artex.git
+cd Artex
+cp .env.example .env
+chmod 600 .env
+# Replace POSTGRES_PASSWORD=change-me-please and set ARTEX_RUNNER_TOKEN
+# (for example, generate each value with openssl rand -hex 32).
+# Set a unique COMPOSE_PROJECT_NAME (this also prefixes local image tags) and ARTEX_EGRESS_NET,
+# ARTEX_CAPTURE_NET, ARTEX_TASK_NET_PREFIX if other ARTEX stacks exist.
+docker compose build artex artex-runner hexstrike
 docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d
+# Optional RAG: set ARTEX_RAG_PATH, COMPOSE_PROFILES=rag and
+# ARTEX_RAG_MCP_URL=http://rag:8890/mcp in .env, then: docker compose build rag
+docker compose up -d --no-build
 docker compose logs artex | grep "Setup token"
 ```
 
@@ -74,7 +89,7 @@ $b = New-Object byte[] 32
 
 The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+(the first task then fails with `No such image: <project>-egress-proxy:local`, #900).
 
 Open <http://localhost:8787>, paste the setup token, then choose the console password.
 
@@ -96,19 +111,32 @@ Docker Desktop serves host bind mounts in a way that defeats the agent isolation
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
+docker compose build artex artex-runner hexstrike
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
-(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
-commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
-leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
-with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
-WSL2 native filesystem. See the README section
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
-migration of an existing `keys` and `data` directory.
+Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On macOS, Windows
+(Git Bash) and Docker Desktop for Linux, `./install.sh` selects the overlay in `.env` when the
+host `data/` and `keys/` directories are empty. It stops if either has files, because switching
+to empty named volumes would hide existing data or keys. The CLI and OAuth bind mounts live under
+the image's private home directory, which the agent executor cannot traverse.
+
+For an existing bind-mount installation, stop the old stack, back up `data/` and `keys/`, then copy
+their contents into the overlay's named volumes before setting `COMPOSE_FILE`. With a Unix shell
+(including Git Bash with Docker path conversion enabled), after building the image:
+
+```bash
+docker compose -f docker-compose.yml down
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml run --rm --no-deps --user 0:0 \
+  -v "$PWD/data:/import/data:ro" -v "$PWD/keys:/import/keys:ro" \
+  --entrypoint /bin/sh artex -c 'cp -a /import/data/. /app/data/ && cp -a /import/keys/. /app/keys/'
+```
+
+Then set `COMPOSE_FILE='docker-compose.yml:docker-compose.desktop.yml'` in `.env` on macOS/Linux,
+or use `;` as the separator on Windows, and run `./install.sh` again. Docker Engine inside WSL2
+with the checkout under `/mnt/c` has the same bind-mount problem: use the overlay or move the
+checkout to the WSL2 native filesystem.
 
 ### Access from another machine
 
@@ -135,10 +163,10 @@ not the console afterwards.
 
 ## Other installation paths
 
-- Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
-- Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
-  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Build the binary from source: use `./install.sh --local` only after preparing PostgreSQL and the
+  Linux isolation permissions described below. Docker Compose is the supported quick start.
+- Prebuilt GHCR images: use `docker-compose.ghcr.yml` with a published image tag if you prefer
+  a prebuilt deployment; check that the tag exists before switching an existing installation.
 - Kubernetes: the Helm chart in [`deploy/helm/artex`](deploy/helm/artex/README.md) runs the panel,
   PostgreSQL and the sandbox runner with its Kubernetes backend: each task runs in its own pods, and
   no container runtime socket is mounted. It needs Kubernetes 1.31 or later, a CNI that enforces
@@ -219,12 +247,13 @@ cannot be checked:
 
 - `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example
   `sudo ./start.sh`.
-- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key
-  directory is the directory of the `artex` binary, which the server makes 0700, so the executor
-  cannot run the binary. Builds from this checkout default to `keys/` next to the binary. With an
-  older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and
-  `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and
-  `chmod 755` the binary's directory once.
+- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: uid 10001
+  cannot traverse an ancestor directory of the `artex` binary. A checkout under a home directory
+  with mode `0700` triggers this even with `sudo ./start.sh`. Inspect `namei -l "$PWD/artex"` and
+  place the checkout under a path that uid 10001 can traverse, or grant only traversal with an ACL.
+- `data/transcripts` or `data/noa` is not owned by the server: those private directories were
+  created by a previous local run. Stop ARTEX and set only those directories to `root:root` with
+  mode `0700`. The Docker installer does this automatically for the Compose deployment.
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 
@@ -273,10 +302,11 @@ misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published t
 
 ## Update and back up
 
-Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
-`docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
-`--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
+After updating the checkout, run `./install.sh` again to rebuild all images and restart the stack
+while preserving `.env`, PostgreSQL, keys and task data. For a manual update, repeat the build commands
+from [Option 2](#option-2-docker-compose-manual), including the `build-only` images and optional RAG,
+then run `docker compose up -d --no-build`.
+Back up PostgreSQL, `./data` and `./keys` (see [`scripts/backup.sh`](scripts/backup.sh)). A database
 dump without `keys/secret.key` cannot restore the encrypted secrets.
 
 ## Getting help
