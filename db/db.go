@@ -819,7 +819,17 @@ ON CONFLICT DO NOTHING`); err != nil {
 	ragURL := strings.TrimSpace(os.Getenv("ARTEX_RAG_MCP_URL"))
 	if ragURL != "" {
 		if _, err := d.Exec(`INSERT INTO mcp_servers(name,transport,url,args,env,enabled)
-VALUES ('rag-interno','http',$1,'[]','{}',true) ON CONFLICT (name) DO NOTHING`, ragURL); err != nil {
+VALUES ('rag-interno','http',$1,'[]','{}',true)
+ON CONFLICT (name) DO UPDATE
+SET transport='http', command=NULL, url=EXCLUDED.url, enabled=true
+WHERE mcp_servers.transport='stdio'
+  AND mcp_servers.command='./rag/run_mcp.sh'
+  AND mcp_servers.url IS NULL
+  AND mcp_servers.enabled=false
+  AND mcp_servers.args='[]'::jsonb
+  AND mcp_servers.env='{}'::jsonb
+  AND mcp_servers.insecure=false
+  AND mcp_servers.updated_at=mcp_servers.created_at`, ragURL); err != nil {
 			return fmt.Errorf("registrar MCP do RAG: %w", err)
 		}
 	} else {

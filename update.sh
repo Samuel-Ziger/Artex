@@ -17,12 +17,12 @@ rand(){ head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
 BUILD_VERSION="dev"
 BUILD_REVISION=""
 
-# set_env replaces KEY=... in .env (or appends it) without touching other lines.
+# set_env substitui atribuições aceitas pelo Compose, inclusive export KEY = valor.
 set_env(){
   local key="$1" value="$2" tmp
   tmp="$(mktemp)"
   awk -v k="$key" -v v="$value" '
-    $0 ~ "^" k "=" { print k "=" v; found=1; next }
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" { print k "=" v; found=1; next }
     { print }
     END { if (!found) print k "=" v }
   ' .env > "$tmp"
@@ -67,19 +67,22 @@ normalize_env(){
 # Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
-  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+  if grep -Eq "^[[:space:]]*(export[[:space:]]+)?ARTEX_RUNNER_TOKEN[[:space:]]*=[[:space:]]*([^#]*[$][(]|'[^']*[$][{])" .env; then
     set_env ARTEX_RUNNER_TOKEN "$(rand)"
-    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    warn "ARTEX_RUNNER_TOKEN no .env continha uma expressão não expandida: o token foi regenerado. Atualize qualquer runner externo com o novo valor."
     return 0
   fi
-  grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?ARTEX_RUNNER_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
-  ok "ARTEX_RUNNER_TOKEN generated"
+  ok "Token do runner gerado no .env"
 }
 
 # ── Optional: sync the repo to the latest code (compose/scripts/local build sources all update through it) ───────
 sync_repo(){
-  [ -d .git ] && command -v git >/dev/null 2>&1 || { warn "not a git working copy, skipping git pull"; return 0; }
+  if [ ! -d .git ] || ! command -v git >/dev/null 2>&1; then
+    warn "Sem cópia Git; atualização do código ignorada"
+    return 0
+  fi
   if [ "$(ask 'Pull the latest code (git pull --ff-only)? (y/n)' y)" = y ]; then
     if ! git pull --ff-only; then
       # Continuing would rebuild the OLD tree and still print "Build complete":
