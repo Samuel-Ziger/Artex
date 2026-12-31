@@ -16,6 +16,11 @@ from adapters.bruteratel import BruteRatelAdapter
 from adapters.metasploit import MetasploitAdapter
 from adapters.empire import EmpireAdapter
 from adapters.generic_http import GenericHttpAdapter
+from adapters.havoc import HavocAdapter
+from adapters.mythic import MythicAdapter
+from adapters.metasploit import MetasploitAdapter
+from adapters.empire import EmpireAdapter
+from adapters.bruteratel import BruteRatelAdapter
 
 ADAPTER_CLASSES = {
     "sliver": SliverAdapter,
@@ -34,45 +39,82 @@ ADAPTER_CLASSES = {
     "generic_http": GenericHttpAdapter,
     "generic": GenericHttpAdapter,
     "http": GenericHttpAdapter,
+    "havoc": HavocAdapter,
+    "mythic": MythicAdapter,
+    "metasploit": MetasploitAdapter,
+    "msf": MetasploitAdapter,
+    "empire": EmpireAdapter,
+    "bruteratel": BruteRatelAdapter,
+    "brc4": BruteRatelAdapter,
 }
+
+
+def _adapter_mapping(raw):
+    """Return (mapping, default) from the canonical dict format, a legacy list
+    written by the web API, or a top-level per-framework mapping."""
+    default = raw.get("default") or raw.get("_default")
+    adapters = raw.get("adapters")
+
+    if isinstance(adapters, dict):
+        return adapters, default
+
+    if isinstance(adapters, list):
+        mapping = {}
+        for item in adapters:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or item.get("id") or "").strip()
+            if not name:
+                continue
+            cfg = dict(item)
+            cfg.pop("name", None)
+            # The web form calls the framework field "framework" and the
+            # endpoint "url"; the adapters use kind + base_url.
+            framework = cfg.pop("framework", None)
+            kind = cfg.get("kind") or framework or name
+            cfg["kind"] = str(kind)
+            if "base_url" not in cfg and cfg.get("url"):
+                cfg["base_url"] = cfg.pop("url")
+            else:
+                cfg.pop("url", None)
+            mapping[name] = cfg
+        return mapping, default
+
+    mapping = {}
+    for key, value in raw.items():
+        if key.startswith("_"):
+            continue
+        if isinstance(value, dict):
+            cfg = dict(value)
+            if "kind" not in cfg and "framework" in cfg:
+                cfg["kind"] = cfg.pop("framework")
+            if "base_url" not in cfg and "url" in cfg:
+                cfg["base_url"] = cfg.pop("url")
+            mapping[key] = cfg
+    return mapping, default
 
 
 def load_adapters(config_path):
     with open(config_path, encoding="utf-8") as f:
         raw = expand_env(json.load(f))
-    default = raw.get("default") or raw.get("_default")
-    if isinstance(raw.get("adapters"), dict):
-        mapping = raw["adapters"]
-    elif isinstance(raw.get("adapters"), list):
-        # Forma gravada pela UI Go (server/neuroartex_c2_api.go): lista de
-        # {name, framework, url, token, enabled}. Converte para o dict que os
-        # adapters esperam (kind/base_url/token), ignorando os desabilitados.
-        mapping = {}
-        for entry in raw["adapters"]:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("enabled") is False:
-                continue
-            name = entry.get("name") or entry.get("framework")
-            if not name:
-                continue
-            mapping[name] = {
-                "kind": entry.get("framework") or entry.get("kind") or name,
-                "base_url": entry.get("url") or entry.get("base_url"),
-                "token": entry.get("token"),
-            }
-    else:
-        mapping = {k: v for k, v in raw.items() if isinstance(v, dict) and not k.startswith("_")}
+    mapping, default = _adapter_mapping(raw if isinstance(raw, dict) else {})
     adapters = {}
     for name, cfg in mapping.items():
         if not isinstance(cfg, dict):
             continue
-        kind = str(cfg.get("kind") or name).lower()
-        cls = ADAPTER_CLASSES.get(kind, GenericHttpAdapter)
+        enabled = cfg.get("enabled", True)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() not in ("0", "false", "no", "off")
+        if not enabled:
+            continue
+        framework = str(cfg.get("kind") or cfg.get("framework") or name).lower()
+        cls = ADAPTER_CLASSES.get(framework, GenericHttpAdapter)
         adapters[name] = cls(name, cfg)
     if not adapters:
         raise C2Error("no adapters configured in %s" % config_path)
     default_name = os.environ.get("ARTEX_C2_NAME") or default or next(iter(adapters))
+    if default_name not in adapters:
+        default_name = next(iter(adapters))
     return adapters, default_name
 
 

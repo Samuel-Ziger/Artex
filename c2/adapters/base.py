@@ -64,6 +64,13 @@ class Adapter:
             pass
 
     def perform(self, action, **kwargs):
+        # Accept the aliases used by the web UI, MCP server and bridge tools,
+        # while adapters keep their explicit Python signatures.
+        if action == "generate":
+            if "os" in kwargs and "os_name" not in kwargs:
+                kwargs["os_name"] = kwargs.pop("os")
+            if "format" in kwargs and "fmt" not in kwargs:
+                kwargs["fmt"] = kwargs.pop("format")
         fn = getattr(self, action, None)
         if fn is None:
             return {"ok": False, "c2": self.name, "action": action, "error": "unsupported action"}

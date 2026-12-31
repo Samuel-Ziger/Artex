@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/evasion"
 	"github.com/BaaRai/NeuroArtex/lolbins"
 	"github.com/BaaRai/NeuroArtex/oob"
@@ -21,7 +23,7 @@ import (
 // can be injected into the ARTEX worker via extraTools. The worker's LLM agent
 // then decides when to call them based on the task context.
 type ToolsBridge struct {
-	mu            sync.RWMutex
+	mu           sync.RWMutex
 	offensive    *OffensiveCapabilities
 	enhanced     *EnhancedCapabilities
 	c2Bridge     *C2ToolsBridge
@@ -40,6 +42,13 @@ func NewToolsBridge(oc *OffensiveCapabilities, ec *EnhancedCapabilities, skillsD
 		c2Bridge:     NewC2ToolsBridge(workDir),
 		skillsDir:    skillsDir,
 		enabledTools: make(map[string]bool),
+	}
+}
+
+// SetC2ConfigPath points C2 tools at the server's canonical c2-config.json.
+func (tb *ToolsBridge) SetC2ConfigPath(path string) {
+	if tb.c2Bridge != nil {
+		tb.c2Bridge.SetConfigPath(path)
 	}
 }
 
@@ -309,7 +318,7 @@ func (tb *ToolsBridge) edrCheckTool() actool.CoreTool {
 			out := map[string]any{
 				"technique": args.Technique, "edr": args.EDRName,
 				"evasion_score": scoreVal, "risk_level": risk,
-				"detection_risk": scoreResult,
+				"detection_risk":  scoreResult,
 				"recommendations": recs,
 			}
 			b, _ := json.MarshalIndent(out, "", "  ")
@@ -345,7 +354,7 @@ func (tb *ToolsBridge) oobListenerTool() actool.CoreTool {
 		},
 		ReadOnly:   func(_ json.RawMessage) bool { return false },
 		Concurrent: func(_ json.RawMessage) bool { return true },
-		Run: func(_ context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var args struct {
 				Protocol string `json:"protocol"`
 				Tag      string `json:"tag"`
@@ -356,18 +365,22 @@ func (tb *ToolsBridge) oobListenerTool() actool.CoreTool {
 			if args.Protocol == "" {
 				args.Protocol = "http"
 			}
-			oobStore := tb.offensive.OOB
-			if oobStore == nil {
-				return actool.Errorf("OOB server not configured — set ARTEX_OOB_PUBLIC_URL"), nil
+			if tb.offensive == nil || tb.offensive.OOB == nil {
+				return actool.Errorf("OOB server not configured — set ARTEX_OOB_HTTP_ADDR and ARTEX_OOB_PUBLIC_BASE_URL"), nil
 			}
-			probe, err := oobStore.Allocate("0", 0, args.Tag)
+			ri := agent.RunInfoFrom(ctx)
+			if ri.TaskID <= 0 {
+				return actool.Errorf("OOB listener requires task context"), nil
+			}
+			probe, err := tb.offensive.OOB.Allocate(strconv.FormatInt(ri.TaskID, 10), ri.IntentID, args.Tag)
 			if err != nil {
-				return actool.Errorf("OOB allocation failed"), nil
+				return actool.Errorf("OOB allocation failed: " + err.Error()), nil
 			}
 			out := map[string]any{
 				"callback_url": probe.CallbackURL, "token": probe.Token,
 				"protocol": args.Protocol, "tag": args.Tag,
-				"usage": "Inject this URL into the target. The OOB server records any callback.",
+				"intent_id": probe.IntentID,
+				"usage":     "Inject this URL into the target. The OOB server records any callback.",
 			}
 			b, _ := json.MarshalIndent(out, "", "  ")
 			return actool.Text(string(b)), nil
@@ -648,7 +661,7 @@ func (tb *ToolsBridge) honeypotDetectTool() actool.CoreTool {
 }
 
 var (
-	_ = oob.MultiOOBConfig{}
-	_ = evasion.EDRProfile{}
+	_                  = oob.MultiOOBConfig{}
+	_                  = evasion.EDRProfile{}
 	_ lolbins.Platform = ""
 )

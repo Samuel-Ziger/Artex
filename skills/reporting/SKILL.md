@@ -1,5 +1,5 @@
 ---
-name: finding-protocol
+name: reporting
 description: Canonical finding schema with evidence, verification, and negative control
 metadata:
   category: reporting

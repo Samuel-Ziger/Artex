@@ -17,8 +17,9 @@ import (
 // autonomous red team execution. These tools call the Python C2 operations
 // engine and adapters, making them available to the ARTEX worker's LLM agent.
 type C2ToolsBridge struct {
-	workDir   string
-	configDir string
+	workDir    string
+	configDir  string
+	configPath string
 }
 
 func NewC2ToolsBridge(workDir string) *C2ToolsBridge {
@@ -26,6 +27,18 @@ func NewC2ToolsBridge(workDir string) *C2ToolsBridge {
 		workDir:   workDir,
 		configDir: filepath.Join(workDir, "c2", "configs"),
 	}
+}
+
+// NewC2ToolsBridgeWithConfig binds the bridge to the same c2-config.json the
+// server API reads and writes, instead of relying on a guessed work directory.
+func NewC2ToolsBridgeWithConfig(workDir, configPath string) *C2ToolsBridge {
+	cb := NewC2ToolsBridge(workDir)
+	cb.configPath = configPath
+	return cb
+}
+
+func (cb *C2ToolsBridge) SetConfigPath(configPath string) {
+	cb.configPath = configPath
 }
 
 // ExtraTools returns C2 and autonomous operation tools for the worker.
@@ -52,7 +65,11 @@ func (cb *C2ToolsBridge) callPython(script string, args map[string]any) (map[str
 	cmd := exec.CommandContext(ctx, "python3", "-c", script)
 	cmd.Stdin = strings.NewReader(string(payload))
 	cmd.Dir = cb.workDir
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	env := append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	if cb.configPath != "" && strings.TrimSpace(os.Getenv("ARTEX_C2_CONFIG")) == "" {
+		env = append(env, "ARTEX_C2_CONFIG="+cb.configPath)
+	}
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("python: %v: %s", err, string(out))
@@ -424,11 +441,12 @@ args = json.loads(sys.stdin.read())
 print(json.dumps(e.execute_technique(
     session_id=args['session'],
     technique=args['technique'],
-    params=args.get('params')
+    params=args.get('params'),
+    c2_name=args.get('c2')
 )))
 `
 			result, err := cb.callPython(script, map[string]any{
-				"session": args.Session, "technique": args.Technique, "params": args.Params,
+				"c2": args.C2, "session": args.Session, "technique": args.Technique, "params": args.Params,
 			})
 			if err != nil {
 				return actool.Errorf("technique execution failed"), nil

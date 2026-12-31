@@ -90,6 +90,7 @@ class SliverAdapter(Adapter):
             port = int(port)
         except Exception:
             raise C2Error("port must be an integer")
+        arch = {"x64": "amd64", "x86": "386", "arm64": "arm64"}.get(str(arch).lower(), arch)
         return self._run_rc("generate", {"protocol": protocol, "host": host, "port": port, "os": os_name, "arch": arch, "save": save})
 
     def kill(self, session):
