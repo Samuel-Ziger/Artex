@@ -1102,6 +1102,34 @@ export interface ProxySessionState {
   sessions: ProxySession[]; // recent sessions, newest first
 }
 
+// ---- traffic source map ("Browser Pentest" graph) ----
+// A graph of how a task's captured routes connect: one node per route (host +
+// normalized path template) plus a host anchor, linked by navigation edges.
+export interface SourceMapNode {
+  id: string;
+  kind: string; // host | page | api | asset | doc
+  host: string;
+  template?: string;
+  label: string;
+  methods?: string[];
+  statuses?: number[];
+  count: number;
+  sample_id?: string;
+}
+
+export interface SourceMapEdge {
+  src: string;
+  dst: string;
+  rel: string; // host | redirect | nav | link
+}
+
+export interface SourceMapData {
+  nodes: SourceMapNode[];
+  edges: SourceMapEdge[];
+  scanned: number;
+  truncated: boolean;
+}
+
 // Full raw request/response of one exchange (lazy-loaded on row select).
 export interface TrafficDetail {
   // Which exchange these bodies belong to, and when it was captured (Unix

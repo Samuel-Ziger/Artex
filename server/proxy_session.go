@@ -28,6 +28,7 @@ import (
 //	POST /api/tasks/{id}/proxy-session/finish  stop capture, trigger correlation + planner dispatch
 //	GET  /api/tasks/{id}/proxy-session          active session + recent sessions
 //	GET  /api/tasks/{id}/proxy-session/ca       download the MITM CA (PEM) to trust in the browser
+//	GET  /api/tasks/{id}/traffic-graph          source-map graph of the task's captured traffic
 //
 // All of them sit behind requireAuth like every other /api route.
 
@@ -120,6 +121,7 @@ func (s *Server) registerProxySessionRoutes(mux *apiMux) {
 	s.handle(mux, "POST /api/tasks/{id}/proxy-session/finish", perm.Authenticated, s.finishProxySession)
 	s.handle(mux, "GET /api/tasks/{id}/proxy-session", perm.Authenticated, s.getProxySession)
 	s.handle(mux, "GET /api/tasks/{id}/proxy-session/ca", perm.Authenticated, s.proxySessionCA)
+	s.handle(mux, "GET /api/tasks/{id}/traffic-graph", perm.Authenticated, s.trafficSourceMap)
 }
 
 type proxySessionDTO struct {
@@ -348,4 +350,26 @@ func (s *Server) proxySessionCA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(200)
 	_, _ = w.Write(pem)
+}
+
+// trafficSourceMap serves the "source map" of a task's captured traffic: routes
+// as nodes connected by redirect / Referer / HTML-link navigation edges, each
+// route hanging off a host anchor. Read-only over whatever has been captured so
+// far — no active capture session is required.
+func (s *Server) trafficSourceMap(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if s.m.traffic == nil {
+		writeErr(w, 503, "a captura de tráfego está desligada")
+		return
+	}
+	g, err := s.m.traffic.SourceMapForTask(r.Context(), t.ID)
+	if err != nil {
+		writeErr(w, 500, "montar source map: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, g)
 }

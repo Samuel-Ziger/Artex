@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
@@ -22,6 +23,8 @@ import { createNonOverlappingLoader, setVisibleInterval } from "@/lib/polling";
 import { httpStatusTone } from "@/lib/status";
 import type { ProxySessionState, Task, TrafficDetail, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+import { SourceMapGraph } from "./_components/source-map-graph";
 
 const CAPTURES_POLL_MS = 2_000;
 
@@ -58,6 +61,7 @@ export default function BrowserPentestPage() {
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
+  const [view, setView] = React.useState<"captures" | "map">("captures");
 
   // Load the task list once; preselect the active task, else the first one.
   React.useEffect(() => {
@@ -329,7 +333,18 @@ export default function BrowserPentestPage() {
         </Card>
       ) : null}
 
-      {capturesSection}
+      <Tabs value={view} onValueChange={(v) => setView(v as "captures" | "map")}>
+        <TabsList>
+          <TabsTrigger value="captures">{t("Captures")}</TabsTrigger>
+          <TabsTrigger value="map">{t("Source map")}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="captures" className="mt-3">
+          {capturesSection}
+        </TabsContent>
+        <TabsContent value="map" className="mt-3">
+          {view === "map" && taskId ? <SourceMapGraph taskId={taskId} /> : null}
+        </TabsContent>
+      </Tabs>
 
       {session && session.sessions.length > 0 ? (
         <div className="flex flex-col gap-1">

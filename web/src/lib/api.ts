@@ -101,6 +101,7 @@ import type {
   SharedBrowserStatus,
   SkillCall,
   SkillItem,
+  SourceMapData,
   SSProject,
   SSTask,
   Stats,
@@ -1159,6 +1160,8 @@ export const api = {
       { signal: opts.signal },
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
+  // Source-map graph of a task's captured traffic (routes + navigation edges).
+  trafficSourceMap: (taskId: string) => get<SourceMapData>(`/tasks/${encodeURIComponent(taskId)}/traffic-graph`),
   // ---- operator capture proxy ("Browser Pentest") ----
   // The operator points their own browser at a per-task recording proxy; the
   // captured exchanges show up in the traffic store filtered by task_id.

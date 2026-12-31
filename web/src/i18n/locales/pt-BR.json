@@ -3112,5 +3112,18 @@
   "Capture finished — analysis dispatched to the planner": "Captura finalizada — análise despachada ao planejador",
   "CA certificate downloaded": "Certificado CA baixado",
   "CA download is not available in mock mode": "O download do CA não está disponível no modo mock",
-  "CA download failed: {error}": "Falha no download do CA: {error}"
+  "CA download failed: {error}": "Falha no download do CA: {error}",
+  "Captures": "Capturas",
+  "Source map": "Mapa do site",
+  "No source map yet": "Nenhum mapa ainda",
+  "Capture some traffic, then the site's structure shows up here.": "Capture algum tráfego e a estrutura do site aparece aqui.",
+  "{n} routes": "{n} rotas",
+  "{n} links": "{n} ligações",
+  "{n} requests": "{n} requisições",
+  "Page": "Página",
+  "API": "API",
+  "Document": "Documento",
+  "Referer": "Referer",
+  "Redirect": "Redirecionamento",
+  "partial map · first {n} requests scanned": "mapa parcial · primeiras {n} requisições"
 }

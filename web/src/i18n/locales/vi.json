@@ -3112,5 +3112,18 @@
   "Capture finished — analysis dispatched to the planner": "Capture finished — analysis dispatched to the planner",
   "CA certificate downloaded": "CA certificate downloaded",
   "CA download is not available in mock mode": "CA download is not available in mock mode",
-  "CA download failed: {error}": "CA download failed: {error}"
+  "CA download failed: {error}": "CA download failed: {error}",
+  "Captures": "Captures",
+  "Source map": "Source map",
+  "No source map yet": "No source map yet",
+  "Capture some traffic, then the site's structure shows up here.": "Capture some traffic, then the site's structure shows up here.",
+  "{n} routes": "{n} routes",
+  "{n} links": "{n} links",
+  "{n} requests": "{n} requests",
+  "Page": "Page",
+  "API": "API",
+  "Document": "Document",
+  "Referer": "Referer",
+  "Redirect": "Redirect",
+  "partial map · first {n} requests scanned": "partial map · first {n} requests scanned"
 }
