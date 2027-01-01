@@ -3518,6 +3518,11 @@ function CreateTaskSheet({
   const [bugBountyUsername, setBugBountyUsername] = React.useState("");
   const [requiredHeaders, setRequiredHeaders] = React.useState<{ id: number; name: string; value: string }[]>([]);
   const nextHeaderIDRef = React.useRef(0);
+  // "Importar programa": paste a raw program brief; the backend extracts its
+  // fields and the form is pre-filled for the operator to review before creating.
+  const [importText, setImportText] = React.useState("");
+  const [importing, setImporting] = React.useState(false);
+  const [importNote, setImportNote] = React.useState("");
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
   const defaultBugBountyUsername = settingsQuery.data?.bug_bounty_username?.trim() ?? "";
   const draftIdRef = React.useRef<string>("");
@@ -3571,6 +3576,80 @@ function CreateTaskSheet({
     } finally {
       dispatch({ type: "request/finished", key: "upload" });
       if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
+    }
+  }
+
+  // importProgram asks the backend to parse the pasted program brief, then
+  // pre-fills the scope, identification header and restrictions fields for the
+  // operator to review. It never creates the task — createTask (below), with its
+  // own validation, still runs when the operator confirms. Scope is safety-
+  // critical, so ambiguous assets are excluded upstream, not guessed into scope.
+  async function importProgram() {
+    const text = importText.trim();
+    if (!text) return;
+    setImporting(true);
+    setImportNote("");
+    try {
+      const intake = await api.importProgram(text);
+      const filled: string[] = [];
+      if (intake.scope_in.length) {
+        setScopeTargetsText(intake.scope_in.join("\n"));
+        filled.push(`${intake.scope_in.length} alvo(s) em escopo`);
+      }
+      if (intake.scope_out.length) {
+        setExcludedTargetsText(intake.scope_out.join("\n"));
+        filled.push(`${intake.scope_out.length} fora de escopo`);
+      }
+      if (intake.identification_header) {
+        nextHeaderIDRef.current += 1;
+        setRequiredHeaders([
+          {
+            id: nextHeaderIDRef.current,
+            name: intake.identification_header.name,
+            value: intake.identification_header.value,
+          },
+        ]);
+        if (intake.identification_header.value.includes("{username}")) {
+          setBugBountyUsernameMode("default");
+        }
+        // The header editor and the create payload are gated on the Bug Bounty
+        // category; be honest that an extracted header applies only once it is
+        // marked (the persistent warning in the import box reminds the operator).
+        filled.push(
+          isBugBounty
+            ? "cabeçalho de identificação"
+            : "cabeçalho de identificação (aplicado ao marcar a categoria Bug Bounty)",
+        );
+      }
+      const restrictionLines: string[] = [];
+      if (intake.rate_limit) restrictionLines.push(`- Limite de requisições: ${intake.rate_limit}`);
+      if (intake.scanners_allowed === false) restrictionLines.push("- Scanners automatizados: proibidos pelo programa");
+      else if (intake.scanners_allowed === true)
+        restrictionLines.push("- Scanners automatizados: permitidos pelo programa");
+      if (intake.dont_report.length) restrictionLines.push(`- Não reportar: ${intake.dont_report.join("; ")}`);
+      if (intake.severity_notes) restrictionLines.push(`- Severidade: ${intake.severity_notes}`);
+      if (intake.program_notes) restrictionLines.push(`- Observações: ${intake.program_notes}`);
+      if (restrictionLines.length) {
+        setScopeRestrictions(
+          `Regras do programa (extraídas automaticamente — revise):\n${restrictionLines.join("\n")}`,
+        );
+        filled.push("regras do programa");
+      }
+      setImportText("");
+      const nameHint = intake.program_name ? ` Sugestão de nome: ${intake.program_name}.` : "";
+      const platformHint = intake.platform ? ` Plataforma: ${intake.platform}.` : "";
+      if (filled.length) {
+        setImportNote(
+          `Preenchido: ${filled.join(", ")}.${nameHint}${platformHint} Revise os campos abaixo antes de criar.`,
+        );
+        toast.success("Programa interpretado. Revise o escopo e as regras antes de criar a tarefa.");
+      } else {
+        setImportNote(`Nada foi extraído do texto.${nameHint}${platformHint}`);
+      }
+    } catch (e) {
+      toast.error(`Falha ao interpretar o programa: ${(e as Error).message}`);
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -3705,6 +3784,8 @@ function CreateTaskSheet({
       setScopeTargetsText("");
       setExcludedTargetsText("");
       setScopeRestrictions("");
+      setImportText("");
+      setImportNote("");
       setTestAccounts({
         A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
         B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
@@ -3816,6 +3897,47 @@ function CreateTaskSheet({
                 </Button>
               )}
             </Field>
+            <div className="grid gap-2 rounded-md border border-dashed p-4">
+              <div>
+                <p className="text-sm font-medium">Importar programa</p>
+                <p className="text-muted-foreground text-xs">
+                  Cole o texto bruto do programa (Intigriti, HackerOne, Bugcrowd…). A IA extrai e preenche escopo,
+                  cabeçalho de identificação e regras nos campos abaixo. Revise tudo antes de criar a tarefa.
+                </p>
+              </div>
+              <Textarea
+                id="import-program"
+                className="min-h-28 text-sm"
+                placeholder="Cole aqui o programa inteiro: descrição, regras de engajamento, assets in/out of scope, severidade…"
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                disabled={importing}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  disabled={importing || !importText.trim()}
+                  onClick={importProgram}
+                >
+                  {importing ? "Extraindo…" : "Extrair e preencher"}
+                </Button>
+                {importNote && <p className="text-muted-foreground text-xs">{importNote}</p>}
+              </div>
+              <p className="text-muted-foreground text-xs">
+                Segurança do escopo: itens ambíguos ficam de fora por padrão. Limite de requisições, “sem scanner”,
+                classes não reportáveis e severidade entram como contexto para o agente — não são travas automáticas
+                nesta versão.
+              </p>
+              {requiredHeaders.length > 0 && !isBugBounty && (
+                <p className="text-amber-600 text-xs dark:text-amber-400">
+                  Foi detectado um cabeçalho de identificação, mas ele só será aplicado quando a categoria Bug Bounty
+                  for marcada. Marque a categoria para revisar e enviar o cabeçalho.
+                </p>
+              )}
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="scope-targets">
                 Alvos autorizados{categoryPreset ? " (obrigatório)" : " (opcional)"}

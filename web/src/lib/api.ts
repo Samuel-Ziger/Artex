@@ -414,6 +414,24 @@ export type TaskJepaView = {
 
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
+// ProgramIntake is the structured result of POST /api/tasks/import-program: the
+// fields extracted from a pasted bug bounty / pentest program brief. Only
+// scope_in, scope_out and identification_header map to enforced task fields; the
+// rest is context the form places in scope_restrictions. The operator reviews
+// and edits every field before the task is created.
+export type ProgramIntake = {
+  program_name: string;
+  platform: string;
+  scope_in: string[];
+  scope_out: string[];
+  identification_header: { name: string; value: string } | null;
+  rate_limit: string;
+  scanners_allowed: boolean | null;
+  dont_report: string[];
+  severity_notes: string;
+  program_notes: string;
+};
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -527,6 +545,16 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     }),
+  // importProgram parses a pasted program brief into task fields for review. It
+  // creates no task; the operator confirms the pre-filled form afterwards. Go
+  // serializes empty slices as [] here, but arr() guards against a null anyway.
+  importProgram: (text: string, profileId?: number) =>
+    post<ProgramIntake>("/tasks/import-program", { text, profile_id: profileId }).then((r) => ({
+      ...r,
+      scope_in: arr(r.scope_in),
+      scope_out: arr(r.scope_out),
+      dont_report: arr(r.dont_report),
+    })),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
