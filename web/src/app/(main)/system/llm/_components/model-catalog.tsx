@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandEmpty,
+  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
@@ -15,6 +16,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { intlLocale, t } from "@/i18n";
 
 import { contextLabel, MODEL_CATALOG, type ModelPreset, type profileWindow } from "../_state/model-catalog";
+
+const MODEL_PROVIDERS = [...new Set(MODEL_CATALOG.map((preset) => preset.provider))];
 
 export function ModelCatalog({ onPick }: { onPick: (preset: ModelPreset) => void }) {
   const [open, setOpen] = React.useState(false);
@@ -31,30 +34,39 @@ export function ModelCatalog({ onPick }: { onPick: (preset: ModelPreset) => void
           <CommandInput placeholder={t("Search {count} models…", { count: MODEL_CATALOG.length })} />
           <CommandList className="overscroll-contain">
             <CommandEmpty>{t("No results found.")}</CommandEmpty>
-            {MODEL_CATALOG.map((preset) => (
-              <CommandItem
-                key={preset.id}
-                value={preset.id}
-                keywords={[preset.name]}
-                onSelect={() => {
-                  onPick(preset);
-                  setOpen(false);
-                }}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium">
-                    {preset.name}
-                    {preset.deprecated && (
-                      <span className="ms-1 text-muted-foreground text-xs">({t("Deprecated")})</span>
-                    )}
-                  </div>
-                  <div className="truncate font-mono text-muted-foreground text-xs">{preset.id}</div>
-                </div>
-                <CommandShortcut>{contextLabel(preset.contextK)}</CommandShortcut>
-              </CommandItem>
+            {MODEL_PROVIDERS.map((provider) => (
+              <CommandGroup key={provider} heading={provider}>
+                {MODEL_CATALOG.filter((preset) => preset.provider === provider).map((preset) => (
+                  <CommandItem
+                    key={preset.id}
+                    value={preset.id}
+                    keywords={[preset.name, preset.provider]}
+                    onSelect={() => {
+                      onPick(preset);
+                      setOpen(false);
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium">
+                        {preset.name}
+                        {preset.deprecated && (
+                          <span className="ms-1 text-muted-foreground text-xs">({t("Deprecated")})</span>
+                        )}
+                      </div>
+                      <div className="truncate font-mono text-muted-foreground text-xs">{preset.id}</div>
+                    </div>
+                    <CommandShortcut>{contextLabel(preset.contextK)}</CommandShortcut>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
             ))}
           </CommandList>
         </Command>
+        <p className="border-t px-3 py-2 text-muted-foreground text-xs">
+          {t(
+            "Catalog entries are examples. Access depends on your API key and plan; use Load available models from the API to check the endpoint.",
+          )}
+        </p>
       </PopoverContent>
     </Popover>
   );

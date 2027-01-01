@@ -187,6 +187,17 @@ func parseMCPURL(raw string) (*url.URL, error) {
 // falls back to the 120s default. Analysis servers with minutes-long tool calls
 // raise it per server.
 func New(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	return newStreamableClient(ctx, server, url, headers, insecure, timeoutSeconds, false)
+}
+
+// NewNoRedirect keeps a task-local MCP pinned to its configured endpoint. The
+// normal client permits same-origin redirects; a read-only exception to task
+// egress policy must not follow even a redirect to another path on that origin.
+func NewNoRedirect(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	return newStreamableClient(ctx, server, url, headers, insecure, timeoutSeconds, true)
+}
+
+func newStreamableClient(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int, noRedirect bool) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -199,7 +210,13 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)}
+	checkRedirect := redirectPolicy(base)
+	if noRedirect {
+		checkRedirect = func(req *http.Request, _ []*http.Request) error {
+			return fmt.Errorf("mcp: refusing redirect from pinned endpoint to %s", req.URL.Redacted())
+		}
+	}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: checkRedirect, Transport: mcpTransport(insecure)}
 	c := &Client{
 		server:   server,
 		url:      url,

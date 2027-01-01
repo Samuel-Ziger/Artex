@@ -56,18 +56,25 @@ func TestOpenAIContentCompatTransportNonStreaming(t *testing.T) {
 
 func TestOpenAIContentCompatCompleteAndConnection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
+		if r.URL.Path != "/openai/v1/chat/completions" {
 			t.Errorf("path = %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		var request struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.ReasoningEffort != "high" {
+			t.Errorf("reasoning_effort = %q, decode error = %v", request.ReasoningEffort, err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"resp-2","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"plan"}]},{"type":"text","text":"OK"}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`))
 	}))
 	defer srv.Close()
 
-	cfg := ConfigFrom("openai", "mistral-large-latest", srv.URL+"/v1", "synthetic-key", "")
+	cfg := ConfigFrom("openai", "mistral-medium-3-5", srv.URL+"/openai/v1", "synthetic-key", "")
 	cfg.Stream = false
+	cfg.ReasoningEffort = "high"
 	p, err := cfg.NewProvider()
 	if err != nil {
 		t.Fatal(err)

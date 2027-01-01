@@ -1107,6 +1107,12 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	if ms == nil {
 		ms = []*db.MCPServer{}
 	}
+	usage, err := pg.ToolUsageCounts()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	mcpCallCounts(ms, usage)
 	for _, m := range ms {
 		m.Env = maskMCPEnv(m.Env)
 	}
@@ -3123,6 +3129,9 @@ func isDefaultOllama(cfg agent.Config) bool {
 // proxy of a model config that is about to be saved: both must pass the model
 // URL guard, except the built-in Ollama default.
 func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
+	if err := cfg.ValidateModelEndpoint(); err != nil {
+		return err
+	}
 	guard := newModelURLGuard(s)
 	if p := strings.TrimSpace(cfg.Proxy); p != "" {
 		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
@@ -3230,6 +3239,7 @@ func firstTokenCount(fields ...json.RawMessage) int {
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama"
+		Model     string `json:"model"`
 		BaseURL   string `json:"base_url"`
 		APIKey    string `json:"api_key"`
 		Proxy     string `json:"proxy"`
@@ -3293,6 +3303,14 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		if storedProfile != nil {
 			req.Proxy = storedProfile.Proxy
 		}
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" && storedProfile != nil && sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, storedProfile.Format, storedProfile.BaseURL, storedProfile.Proxy) {
+		model = storedProfile.Model
+	}
+	if err := agent.ConfigFrom(req.Provider, model, req.BaseURL, "", req.Proxy).ValidateModelEndpoint(); err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	// Resolve API key: form input > profile stored key. The stored key is only
 	// sent over the exact endpoint and proxy route it was saved for.

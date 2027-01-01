@@ -79,6 +79,23 @@ func TestToolRAGCoreKeptAndKRespected(t *testing.T) {
 	}
 }
 
+func TestToolRAGKeepsPlannerSpecialistBridge(t *testing.T) {
+	in := ragCatalog(25)
+	in = append(in,
+		ragTool("dispatch_task_specialist", "Dispatch a specialist", "task_id", "intent_id"),
+		ragTool("list_behavior_coverage", "Read behavior coverage", "task_id"),
+	)
+	out, projected, err := projectTools("unrelated tcp ports", in, toolRAGKeep(nil), 1, bm25Score)
+	if err != nil || !projected {
+		t.Fatalf("projected=%v err=%v", projected, err)
+	}
+	for _, name := range []string{"dispatch_task_specialist", "list_behavior_coverage"} {
+		if !slices.Contains(ragNames(out), name) {
+			t.Fatalf("%s hidden by tool projection", name)
+		}
+	}
+}
+
 // The projection runs after ToolResolve, so a tool the binding/enabled filter
 // dropped is never selected even when it is the best lexical match.
 func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {

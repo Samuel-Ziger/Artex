@@ -111,7 +111,7 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 	if m == nil {
 		return nil, errors.New("servidor MCP inexistente")
 	}
-	if taskID > 0 {
+	if taskID > 0 && !isLocalReadOnlyRAG(m) {
 		urlRestricted, urlErr := taskHasOpaqueURLRestriction(database, taskID)
 		if urlErr != nil {
 			return nil, fmt.Errorf("política de URL da tarefa indisponível: %w", urlErr)
@@ -131,8 +131,14 @@ func connectMCPForTask(ctx context.Context, m *db.MCPServer, database *db.DB, ta
 	if len(privileges) > 0 {
 		priv = privileges[0]
 	}
-	if taskID > 0 && (m.Transport == "http" || m.Transport == "sse") {
+	if mcpTaskRemoteBlocked(m, taskID) {
 		return nil, errors.New("MCP HTTP/SSE remoto indisponível em tarefas com proxy de escopo: o serviço remoto não passa pela rede isolada da tarefa")
+	}
+	if taskID > 0 && isLocalReadOnlyRAG(m) {
+		// The Compose RAG never receives target requests. Refuse every redirect,
+		// including same-origin changes of path, so this exception stays pinned
+		// to the one configured read-only MCP endpoint.
+		return mcphttp.NewNoRedirect(ctx, m.Name, m.URL, nil, false, m.TimeoutSeconds)
 	}
 	if agent.SandboxRequired() {
 		// Required mode's stdio MCP client runs inside the task runner. Do not

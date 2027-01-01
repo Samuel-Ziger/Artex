@@ -52,6 +52,8 @@ import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
 import { catalogNeedsBaseUrl, profileWindow, suggestedBaseUrlFor } from "./_state/model-catalog";
 import {
   createProfileSheetState,
+  isMistralAPIBaseURL,
+  MISTRAL_API_PRESET,
   type ProfileForm,
   type ProfileFormat,
   profileAffinityModes,
@@ -65,6 +67,12 @@ import {
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
   return s.split(/<b>(.*?)<\/b>/).map((part, i) => (i % 2 === 1 ? <b key={i}>{part}</b> : part));
+}
+
+function profileFormatSelection(form: Pick<ProfileForm, "format" | "baseUrl" | "compatPreset">): string {
+  if (form.format === "openai" && isMistralAPIBaseURL(form.baseUrl)) return MISTRAL_API_PRESET;
+  if (form.compatPreset) return OPENAI_COMPATIBLE_PRESET;
+  return form.format;
 }
 
 // The thinking switch (thinking.type) and the thinking effort (reasoning_effort) are two [independent] fields,
@@ -553,9 +561,9 @@ function ProfileSheet({
     () => ({
       id: Symbol("profile route"),
       open,
-      load: () => api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId),
+      load: () => api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId, model),
     }),
-    [open, profileId, format, baseUrl, apiKey, proxy],
+    [open, profileId, format, baseUrl, apiKey, proxy, model],
   );
   const timeoutSeconds = Math.min(86400, Math.max(-1, Math.trunc(Number(requestTimeout) || 0)));
   const activeRoute = React.useRef(route.id);
@@ -1269,8 +1277,12 @@ function ProfileSheet({
             <div className="grid gap-2">
               <Label htmlFor="p-format">{t("Format")}</Label>
               <Select
-                value={compatPreset ? OPENAI_COMPATIBLE_PRESET : format}
+                value={profileFormatSelection(form)}
                 onValueChange={(v) => {
+                  if (v === MISTRAL_API_PRESET) {
+                    dispatch({ type: "mistralFormatPicked", isNew });
+                    return;
+                  }
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
@@ -1306,6 +1318,12 @@ function ProfileSheet({
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
+                  <SelectItem
+                    value={MISTRAL_API_PRESET}
+                    disabled={(!isNew || !!baseUrl.trim()) && !isMistralAPIBaseURL(baseUrl)}
+                  >
+                    Mistral API
+                  </SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
                   <SelectItem value="codex-cli">{t("Codex CLI (local, no key)")}</SelectItem>
@@ -1413,7 +1431,7 @@ function ProfileSheet({
                 </div>
               );
             })()}
-            {compatPreset && (
+            {compatPreset && !isMistralAPIBaseURL(baseUrl) && (
               <p className="text-muted-foreground text-xs">
                 {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
               </p>
@@ -1469,6 +1487,20 @@ function ProfileSheet({
                 data-1p-ignore="true"
                 data-lpignore="true"
               />
+              {format === "openai-responses" && model.trim() === "gpt-6.2-sol" && (
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    'The OpenAI API is billed separately from ChatGPT/Codex. This preset sends access_programs.cyber="standard"; keep that value in Extra arguments (JSON) to avoid using Daybreak.',
+                  )}
+                </p>
+              )}
+              {format === "openai" && model.trim() === "mistral-medium-3-5" && (
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "Mistral Free does not include API usage. Enable prepaid API credits or a plan with API allowance, then test this connection before assigning agents. Medium 3.5 is deprecated and scheduled for retirement on April 30, 2027.",
+                  )}
+                </p>
+              )}
             </div>
           )}
 
@@ -1627,7 +1659,7 @@ export default function LLMPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate font-medium text-sm">{p.name}</span>
                           <Badge variant="outline" className="uppercase" lang="en">
-                            {p.format}
+                            {p.format === "openai" && isMistralAPIBaseURL(p.base_url) ? "Mistral API" : p.format}
                           </Badge>
                           <Badge variant="outline" className={cn("ms-auto", h.cls)} title={h.hint}>
                             {h.label}

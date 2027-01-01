@@ -1,6 +1,6 @@
 # Rotas de LLM dos agentes
 
-Configuração aplicada ao banco desta instalação em 01/01/2027. Os 48 agentes ativos têm uma LLM principal e duas reservas ordenadas. A execução paralela continua desligada. As seis tarefas existentes permanecem pausadas.
+Configuração aplicada ao banco desta instalação em 01/01/2027. Os 48 agentes ativos têm uma LLM principal e duas reservas ordenadas. A execução paralela continua desligada. As seis tarefas existentes permanecem pausadas. A tabela inicial registra a distribuição Codex/Claude anterior à inclusão dos perfis de API; as alterações atuais estão abaixo.
 
 | Principal | Esforço | Agentes | Reserva 1 | Reserva 2 |
 |---|---|---|---|---|
@@ -22,4 +22,16 @@ O ARTEX troca para uma reserva em falhas técnicas ou de cota antes de executar 
 
 Todos os modelos Codex compartilham a cota da mesma conta Codex; todos os Claude compartilham a cota da mesma conta Claude. A distribuição entre modelos não amplia essas cotas.
 
-Referências: [Daybreak](https://developers.openai.com/api/docs/guides/daybreak), [Cyber Verification Program](https://support.claude.com/en/articles/14604842-cyber-verification-program) e [esforço do Claude](https://platform.claude.com/docs/en/build-with-claude/effort).
+## Perfis de API e distribuição atual
+
+| Perfil | Modelo e esforço | Estado | Agentes vinculados |
+|---|---|---|---|
+| OpenAI API Astra 6.3 | `gpt-6.3-astra` · `max` | Chave cadastrada; teste HTTP 200; fora do pool global | `revisor_gravidade` |
+| OpenAI API Sol 6.2 | `gpt-6.2-sol` · `max` | Chave cadastrada; teste HTTP 200; fora do pool global | `reporter`, `inteligencia_cves` |
+| OpenAI API Sol 6.1 | `gpt-6.1-sol` · `max` | Chave cadastrada; teste HTTP 200; fora do pool global | `governanca`, `negocio_publico`, `pesquisa_interna`, `diff_historico_js` |
+| OpenAI API Terra 6.1 | `gpt-6.1-terra` · `max` | Chave cadastrada; teste ainda não observado; fora do pool global | Nenhum |
+| Mistral Medium 3.5 API (aguardando acesso) | `mistral-medium-3-5` · `high` | Sem chave; Free sem chamadas API; fora do pool global | Nenhum |
+
+Os sete agentes vinculados à API mantêm o modelo anterior como reserva 1 e outro Codex/Claude como reserva 2. Os agentes que executam testes ofensivos mantêm Codex Daybreak e Claude Cyber como principais. Os perfis OpenAI API enviam `access_programs.cyber=standard` explicitamente; a aprovação pessoal Daybreak do Codex CLI não se aplica à chave API. O Medium 3.5 está depreciado e tem retirada prevista para 30/04/2027; o Le Chat Free não oferece uma rota de API para os agentes.
+
+Referências: [Daybreak](https://developers.openai.com/api/docs/guides/daybreak), [modelo OpenAI Sol 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-sol), [limites da Mistral](https://docs.mistral.ai/admin/billing-usage/usage-limits/), [Mistral Medium 3.5](https://docs.mistral.ai/models/mistral-medium-3-5-26-04), [Cyber Verification Program](https://support.claude.com/en/articles/14604842-cyber-verification-program) e [esforço do Claude](https://platform.claude.com/docs/en/build-with-claude/effort).

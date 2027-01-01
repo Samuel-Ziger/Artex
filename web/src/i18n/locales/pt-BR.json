@@ -3225,5 +3225,8 @@
   "Nudge the planner on this node": "Cutucar o planner neste nó",
   "Signals": "Sinais",
   "No specialist signal on this route yet — nudging still points the planner here.": "Nenhum sinal de especialista nesta rota ainda — cutucar mesmo assim aponta o planner pra cá.",
-  "The planner was notified to focus on this route.": "O planner foi avisado pra focar nesta rota."
+  "The planner was notified to focus on this route.": "O planner foi avisado pra focar nesta rota.",
+  "The OpenAI API is billed separately from ChatGPT/Codex. This preset sends access_programs.cyber=\"standard\"; keep that value in Extra arguments (JSON) to avoid using Daybreak.": "A API da OpenAI é cobrada separadamente do ChatGPT/Codex. Este modelo envia access_programs.cyber=\"standard\"; mantenha esse valor em Argumentos extras (JSON) para usar o acesso Standard.",
+  "Mistral Free does not include API usage. Enable prepaid API credits or a plan with API allowance, then test this connection before assigning agents. Medium 3.5 is deprecated and scheduled for retirement on April 30, 2027.": "O plano Free da Mistral não inclui uso da API. Ative créditos pré-pagos para a API ou um plano com franquia de API e teste a conexão antes de vincular agentes. O Medium 3.5 está depreciado e tem retirada prevista para 30/04/2027.",
+  "Catalog entries are examples. Access depends on your API key and plan; use Load available models from the API to check the endpoint.": "O catálogo mostra exemplos de modelos. O acesso depende da sua chave e do plano; use “Carregar modelos disponíveis da API” para conferir o endpoint."
 }

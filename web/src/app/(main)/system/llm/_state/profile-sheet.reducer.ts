@@ -44,6 +44,28 @@ export type ProfileFormat =
   | "deepseek"
   | "chatgpt-plan";
 
+// UI-only format choice. Mistral uses the existing OpenAI-compatible wire
+// format, so neither this value nor a new provider format is stored in the DB.
+export const MISTRAL_API_PRESET = "mistral-api";
+export const MISTRAL_API_BASE_URL = "https://api.mistral.ai/openai/v1";
+
+export function isMistralAPIBaseURL(raw: string | null | undefined): boolean {
+  try {
+    const url = new URL(raw ?? "");
+    return (
+      url.protocol === "https:" &&
+      url.hostname.toLowerCase() === "api.mistral.ai" &&
+      url.pathname.replace(/\/$/, "") === "/openai/v1" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type ProfileForm = {
   name: string;
   format: ProfileFormat;
@@ -107,6 +129,7 @@ export type ProfileSheetState = {
 
 export type ProfileSheetAction =
   | { type: "opened"; form: ProfileForm; keyHint: string }
+  | { type: "mistralFormatPicked"; isNew: boolean }
   | {
       type: "formFieldChanged";
       patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>;
@@ -133,6 +156,22 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
   switch (action.type) {
     case "opened":
       return { ...state, form: action.form, keyHint: action.keyHint, models: CLOSED_PICKER };
+    case "mistralFormatPicked": {
+      const { form } = state;
+      // Never redirect an existing key or a configured endpoint. An existing
+      // Mistral profile may select the label again without changing its route.
+      if ((!action.isNew || form.baseUrl.trim()) && !isMistralAPIBaseURL(form.baseUrl)) return state;
+      return profileSheetReducer(state, {
+        type: "formFieldChanged",
+        patch: {
+          format: "openai",
+          compatPreset: true,
+          baseUrl: form.baseUrl.trim() || MISTRAL_API_BASE_URL,
+          ...(!form.model.trim() && { model: "mistral-medium-3-5" }),
+          ...(form.effort === "none" && { effort: "high" }),
+        },
+      });
+    }
     case "formFieldChanged": {
       const { patch } = action;
       const form = { ...state.form, ...patch };
@@ -180,7 +219,7 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       return { ...state, form: { ...state.form, contextMode: "catalog", cw: "0" } };
     case "catalogPicked": {
       const { form } = state;
-      const { id, format } = action.preset;
+      const { id, format, defaultEffort, responsesExtraBody } = action.preset;
       // Never reroute a configured endpoint or a credential when choosing a model.
       const separateDeployment =
         form.format === "ollama" ||
@@ -192,15 +231,25 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       const compatible = format === "compatible";
       const defaultMode = separateDeployment ? "detect" : "catalog";
       const models = setFormat ? CLOSED_PICKER : state.models;
+      const matchingFormat = form.format === (compatible ? "openai" : format);
+      const usePresetDefaults = action.isNew && !form.baseUrl.trim() && (setFormat || matchingFormat);
+      let effort = form.effort;
+      if (form.format === "codex-cli" && id !== form.model) effort = "none";
+      if (usePresetDefaults && defaultEffort && effort === "none") effort = defaultEffort;
       return {
         ...state,
         form: {
           ...form,
           model: id,
+          ...(usePresetDefaults &&
+            responsesExtraBody &&
+            (!form.extraBody || form.extraBody.trim() === "{}") && {
+              extraBody: responsesExtraBody,
+            }),
           // The old model's explicit effort may be unsupported by the new
           // Codex model (for example Sol Ultra -> Luna Max). The server will
           // resolve the maximum effort for this model when saving.
-          effort: form.format === "codex-cli" && id !== form.model ? "none" : form.effort,
+          effort,
           catalogFormat: format,
           ...(setFormat && { format: compatible ? "openai" : format, compatPreset: compatible }),
           contextMode: form.contextMode === "manual" ? "manual" : defaultMode,

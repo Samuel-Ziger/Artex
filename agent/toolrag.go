@@ -35,6 +35,10 @@ const (
 var toolRAGCore = map[string]bool{
 	"record_fact": true, "insert_assets": true, "report_finding": true, "list_findings": true,
 	"graph_overview": true, "node_detail": true, "add_intent": true, "steer_work": true,
+	// A projected planner catalog must keep the specialist bridge and its
+	// coverage read. Otherwise a concrete route signal cannot reach an MCP
+	// specialist even though the planner's runtime directive advertises it.
+	"dispatch_task_specialist": true, "list_behavior_coverage": true,
 	"ask_operator": true, "prove_goal": true, "goal_met": true, "list_assets": true, "lease_status": true, "wait_for_lease": true, "task_brief": true,
 	// Execution tools: an intent can need any of them, whatever words it uses.
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "Grep": true, "LS": true, "py_exec": true,

@@ -998,6 +998,7 @@ type MCPServer struct {
 	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string         `json:"last_connect_err,omitempty"`
 	Tools          []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+	CallCount      int             `json:"call_count"`      // actual MCP tool calls, filled by the management API
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {

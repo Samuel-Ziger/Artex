@@ -69,3 +69,36 @@ func TestConfigFromOpenAIEmptyBaseURLKeepsPublicDefault(t *testing.T) {
 		t.Fatalf("model=%q, want the custom model preserved", c.Model)
 	}
 }
+
+func TestMistralOpenAICompatibleEndpointRequiresExplicitRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name, base string
+		wantErr    bool
+	}{
+		{"missing", "", true},
+		{"OpenAI default explicitly supplied", "https://api.openai.com/v1", true},
+		{"Mistral native API", "https://api.mistral.ai/v1", true},
+		{"Mistral OpenAI-compatible API", "https://api.mistral.ai/openai/v1", false},
+		{"explicit compatible gateway", "https://gateway.example/v1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ConfigFrom("openai", "mistral-medium-3-5", tc.base, "mistral-key", "")
+			_, err := cfg.NewProvider()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("NewProvider base=%q: err=%v, wantErr=%t", tc.base, err, tc.wantErr)
+			}
+		})
+	}
+	if _, err := ConfigFrom("openai", "ministral-14b-2512", "", "mistral-key", "").NewProvider(); err == nil {
+		t.Fatal("Ministral model accepted an implicit OpenAI endpoint")
+	}
+
+	// OpenAI's historical empty-URL default and OpenRouter's explicit default
+	// still work for their own provider routes.
+	if _, err := ConfigFrom("openai", "gpt-4o", "", "openai-key", "").NewProvider(); err != nil {
+		t.Fatalf("OpenAI default was blocked: %v", err)
+	}
+	if _, err := ConfigFrom("openrouter", "mistral-medium-3-5", "", "router-key", "").NewProvider(); err != nil {
+		t.Fatalf("OpenRouter route was blocked: %v", err)
+	}
+}

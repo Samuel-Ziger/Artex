@@ -146,23 +146,18 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
 			for _, m := range all {
-				if mandatoryHeaders || opaqueURLScope {
-					continue // arbitrary MCP/browser traffic cannot enforce headers or URL paths
-				}
-				if !m.Enabled {
-					continue
-				}
 				directVisible := want[m.ID]
 				skillGated := gated[mcpGateKey(m.Name)]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
+				if !mcpVisibleForRun(m, directVisible, skillGated, mandatoryHeaders, opaqueURLScope) {
+					continue // unavailable to this agent or unsafe under opaque target traffic rules
 				}
+				localRAG := isLocalReadOnlyRAG(m)
 				// The browser stays out: it is prepared per run below, and a clean room
 				// reads the presence of its tools as a working browser.
-				if skillGated && m.Name != browserMCPName {
+				if skillGated && m.Name != browserMCPName && !localRAG {
 					if l := newLazyMCP(runCtx, pg, m, priv, clients); l != nil {
 						for _, t := range l.tools {
-							extra = append(extra, t)
+							extra = append(extra, meterTool(t, pg, t.Name(), a.Key, agent.RunInfoFrom(ctx)))
 							allNames = append(allNames, t.Name())
 						}
 						k := mcpGateKey(m.Name)
@@ -241,6 +236,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				if shared {
 					ts = filterSharedBrowserTools(ts)
 				}
+				ts = mcpToolsForRun(m, ts, mandatoryHeaders, opaqueURLScope)
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
@@ -252,7 +248,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
+					if localRAG {
+						tool = &restrictedRAGTool{CoreTool: tool, current: func() bool {
+							return isLocalReadOnlyRAG(currentMCP(pg, m))
+						}}
+					}
+					extra = append(extra, meterTool(agent.DecorateTool(tool, desc, nil), pg, t.Name(), a.Key, agent.RunInfoFrom(ctx)))
 					allNames = append(allNames, t.Name())
 					if k := mcpGateKey(m.Name); k != "" {
 						serverTools[k] = append(serverTools[k], t.Name())

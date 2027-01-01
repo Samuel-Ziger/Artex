@@ -498,6 +498,7 @@ export default function MCPPage() {
                   ? t("{count} tools", { count: s.tools.length })
                   : t("No tools discovered yet")}
               </p>
+              <p className="text-muted-foreground text-sm">{t("{count} calls", { count: s.call_count ?? 0 })}</p>
               <div className="grid gap-2" data-card-click-ignore>
                 <span className="text-muted-foreground text-xs">{t("Visibility (granted per agent)")}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">

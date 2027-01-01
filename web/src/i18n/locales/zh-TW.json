@@ -3225,5 +3225,8 @@
   "Nudge the planner on this node": "Nudge the planner on this node",
   "Signals": "Signals",
   "No specialist signal on this route yet — nudging still points the planner here.": "No specialist signal on this route yet — nudging still points the planner here.",
-  "The planner was notified to focus on this route.": "The planner was notified to focus on this route."
+  "The planner was notified to focus on this route.": "The planner was notified to focus on this route.",
+  "The OpenAI API is billed separately from ChatGPT/Codex. This preset sends access_programs.cyber=\"standard\"; keep that value in Extra arguments (JSON) to avoid using Daybreak.": "The OpenAI API is billed separately from ChatGPT/Codex. This preset sends access_programs.cyber=\"standard\"; keep that value in Extra arguments (JSON) to avoid using Daybreak.",
+  "Mistral Free does not include API usage. Enable prepaid API credits or a plan with API allowance, then test this connection before assigning agents. Medium 3.5 is deprecated and scheduled for retirement on April 30, 2027.": "Mistral Free does not include API usage. Enable prepaid API credits or a plan with API allowance, then test this connection before assigning agents. Medium 3.5 is deprecated and scheduled for retirement on April 30, 2027.",
+  "Catalog entries are examples. Access depends on your API key and plan; use Load available models from the API to check the endpoint.": "目錄僅列出範例模型。實際存取權限取決於 API 金鑰和方案；請使用「從 API 載入可用模型」檢查端點。"
 }

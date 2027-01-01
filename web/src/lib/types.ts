@@ -1657,6 +1657,7 @@ export interface MCPServer {
   last_connect_ok?: boolean | null; // outcome of the last connect attempt
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
   tools?: string[]; // mcp_tools_cache (names only, for the count)
+  call_count?: number; // actual MCP tool calls, including archived task history
 }
 
 export interface MCPTool {

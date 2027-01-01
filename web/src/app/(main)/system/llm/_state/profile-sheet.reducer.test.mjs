@@ -1,6 +1,8 @@
 import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow, suggestedBaseUrlFor } from "./model-catalog.ts";
 import {
   createProfileSheetState,
+  isMistralAPIBaseURL,
+  MISTRAL_API_BASE_URL,
   profileAffinityModes,
   profileSheetReducer,
   profileTimeoutConfirmed,
@@ -50,7 +52,8 @@ const loaded = {
 };
 
 test("catalog IDs are unique, versioned choices with no baked endpoints", () => {
-  assert.equal(new Set(MODEL_CATALOG.map((m) => m.id)).size, 15);
+  assert.ok(MODEL_CATALOG.length >= 29);
+  assert.equal(new Set(MODEL_CATALOG.map((m) => m.id)).size, MODEL_CATALOG.length);
   for (const model of MODEL_CATALOG) {
     const state = reduce([{ ...pick, preset: model }]);
     assert.equal(state.form.model, model.id);
@@ -60,6 +63,78 @@ test("catalog IDs are unique, versioned choices with no baked endpoints", () => 
     assert.equal(profileWindow(state.form).cw, String(model.contextK));
     assert.ok(model.contextK > 0 && model.contextK <= 1000);
   }
+});
+
+test("Mistral API format choice uses the compatible route without changing an existing profile", () => {
+  const fresh = reduce([{ type: "mistralFormatPicked", isNew: true }]);
+  assert.equal(fresh.form.format, "openai");
+  assert.equal(fresh.form.compatPreset, true);
+  assert.equal(fresh.form.baseUrl, MISTRAL_API_BASE_URL);
+  assert.equal(fresh.form.model, "mistral-medium-3-5");
+  assert.equal(fresh.form.effort, "high");
+  assert.equal(isMistralAPIBaseURL(MISTRAL_API_BASE_URL), true);
+  assert.equal(isMistralAPIBaseURL("https://api.mistral.ai/v1"), false);
+  assert.equal(isMistralAPIBaseURL("https://api.mistral.ai.evil.example/openai/v1"), false);
+
+  const saved = reduce([
+    {
+      type: "opened",
+      form: { ...form, format: "openai", baseUrl: MISTRAL_API_BASE_URL, model: "mistral-large-4-0" },
+      keyHint: "…1234",
+    },
+    { type: "mistralFormatPicked", isNew: false },
+  ]);
+  assert.equal(saved.form.baseUrl, MISTRAL_API_BASE_URL);
+  assert.equal(saved.form.model, "mistral-large-4-0");
+  assert.equal(saved.keyHint, "…1234");
+
+  const existing = reduce([
+    {
+      type: "opened",
+      form: { ...form, format: "openai-responses", baseUrl: "https://api.openai.com/v1", model: "gpt-6.2-sol" },
+      keyHint: "…9876",
+    },
+  ]);
+  const blocked = reduce([{ type: "mistralFormatPicked", isNew: false }], existing);
+  assert.equal(blocked, existing);
+
+  const typedKey = reduce([
+    { type: "formFieldChanged", patch: { apiKey: "fixture-mistral-key" } },
+    { type: "mistralFormatPicked", isNew: true },
+  ]);
+  assert.equal(typedKey.form.apiKey, "fixture-mistral-key");
+  assert.equal(typedKey.form.baseUrl, MISTRAL_API_BASE_URL);
+});
+
+test("API Standard preset selects standard access without overwriting an existing route or arguments", () => {
+  const sol = MODEL_CATALOG.find((m) => m.id === "gpt-6.2-sol");
+  const fresh = reduce([{ ...pick, preset: sol }]);
+  assert.equal(fresh.form.format, "openai-responses");
+  assert.equal(fresh.form.extraBody, '{"access_programs":{"cyber":"standard"}}');
+  assert.equal(fresh.form.effort, "max");
+  const configured = reduce([
+    {
+      type: "formFieldChanged",
+      patch: { baseUrl: "https://gateway.example.test/v1", extraBody: '{"custom":"value"}' },
+    },
+    { ...pick, preset: sol },
+  ]);
+  assert.equal(configured.form.baseUrl, "https://gateway.example.test/v1");
+  assert.equal(configured.form.extraBody, '{"custom":"value"}');
+  assert.equal(configured.form.effort, "none");
+});
+
+test("Mistral Medium uses the official preview endpoint and highest supported effort in a new profile", () => {
+  const medium = MODEL_CATALOG.find((m) => m.id === "mistral-medium-3-5");
+  const fresh = reduce([{ ...pick, preset: medium }]);
+  assert.equal(fresh.form.format, "openai");
+  assert.equal(fresh.form.effort, "high");
+  assert.equal(suggestedBaseUrlFor(fresh.form), "https://api.mistral.ai/openai/v1");
+  const edited = reduce([
+    { type: "opened", form: { ...form, effort: "low" }, keyHint: "" },
+    { ...pick, preset: medium, isNew: false },
+  ]);
+  assert.equal(edited.form.effort, "low");
 });
 
 test("detected context wins over a preset, rounds down, and never changes the output cap", () => {
@@ -192,7 +267,9 @@ test("model picker: loading clears the list and filter, closing clears the filte
 });
 
 test("switching Codex models clears an effort the new model may not support", () => {
-  const sol = reduce([{ type: "formFieldChanged", patch: { format: "codex-cli", model: "gpt-6-sol", effort: "ultra" } }]);
+  const sol = reduce([
+    { type: "formFieldChanged", patch: { format: "codex-cli", model: "gpt-6-sol", effort: "ultra" } },
+  ]);
   const luna = reduce([{ type: "modelPicked", model: "gpt-6-luna" }], sol);
   assert.equal(luna.form.model, "gpt-6-luna");
   assert.equal(luna.form.effort, "none");

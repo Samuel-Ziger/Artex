@@ -25,15 +25,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BaaRai/NeuroArtex/llmpolicy"
-	"github.com/BaaRai/NeuroArtex/llmpool"
-	"github.com/BaaRai/NeuroArtex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/BaaRai/NeuroArtex/llmpolicy"
+	"github.com/BaaRai/NeuroArtex/llmpool"
+	"github.com/BaaRai/NeuroArtex/llmrec"
 )
 
 // Config describes the LLM backend resolved from the environment.
@@ -462,6 +462,34 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 	return c
 }
 
+// ValidateModelEndpoint prevents a Mistral key in an OpenAI-compatible profile
+// from silently following the SDK's empty-URL default to api.openai.com. The
+// official Mistral OpenAI-compatible path differs from its native /v1 API;
+// custom gateways remain supported when their URL is explicit.
+func (c Config) ValidateModelEndpoint() error {
+	model := strings.ToLower(strings.TrimSpace(c.Model))
+	if c.Format != llm.FormatOpenAI || c.OpenRouter || c.DeepSeek ||
+		!(strings.HasPrefix(model, "mistral-") || strings.HasPrefix(model, "ministral-")) {
+		return nil
+	}
+	if strings.TrimSpace(c.BaseURL) == "" {
+		return errors.New("o modelo Mistral requer URL base explícita, como https://api.mistral.ai/openai/v1")
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return fmt.Errorf("URL base do Mistral inválida: %w", err)
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.openai.com":
+		return errors.New("o modelo Mistral não pode usar o endpoint da OpenAI")
+	case "api.mistral.ai":
+		if strings.TrimRight(u.Path, "/") != "/openai/v1" {
+			return errors.New("use o endpoint Mistral compatível com OpenAI: https://api.mistral.ai/openai/v1")
+		}
+	}
+	return nil
+}
+
 // isFalsy reports whether an env-var string explicitly requests "off". Empty or
 // unrecognized → false (so an unset var keeps the streaming default).
 func isFalsy(s string) bool {
@@ -525,6 +553,9 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if err := c.ValidateModelEndpoint(); err != nil {
+		return nil, err
+	}
 	// Claude CLI runs the local session instead of an HTTP provider, so it needs
 	// no HTTP client built below — short-circuit before that setup.
 	if c.CodexCLI {
