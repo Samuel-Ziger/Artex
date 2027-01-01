@@ -1,34 +1,43 @@
-FROM golang:1.26-bookworm AS go-builder
+# Go backend (go.mod requires Go 1.26.12; keep this tag in sync with the toolchain)
+FROM golang:1.26.12-bookworm AS go-builder
+ENV CGO_ENABLED=0
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /neuroartex ./cmd/artex && \
-    CGO_ENABLED=0 go build -o /neuroartex-mcp ./cmd/neuroartex-mcp-server
+RUN go build -o /neuroartex ./cmd/artex && \
+    go build -o /neuroartex-mcp ./cmd/neuroartex-mcp-server
 
+# Next.js frontend
 FROM node:22-bookworm AS web-builder
 WORKDIR /web
-COPY web/package*.json ./
+COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ .
 RUN npm run build
 
+# Runtime image
 FROM debian:bookworm-slim
 LABEL maintainer="NeuroArtex Team"
 LABEL description="NeuroArtex - Autonomous Red Team & Penetration Testing Platform"
 
-# System deps
+# System deps (bash is required by the agent shell shim and the entrypoint)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-venv python3-dev \
+    bash passwd python3 python3-pip python3-venv python3-dev \
     nmap masscan hydra netcat-openbsd socat tcpdump tshark \
-    radare2 git curl wget jq unzip ca-certificates \
+    radare2 git curl wget jq unzip ca-certificates sqlmap \
     android-tools-adb nikto dirb dnsutils \
     && rm -rf /var/lib/apt/lists/*
 
-# Python pentest tools
+# Python tools. Keep this list to packages that resolve cleanly on Bookworm's
+# Python 3.11; sqlmap/impacket come from apt or PyPI below.
 RUN pip3 install --break-system-packages \
-    frida-tools objection impacket crackmapexec bloodhound \
-    certipy-ad sqlmap wfuzz playwright
+    frida-tools objection impacket certipy-ad playwright requests pyyaml
+
+# Browser runtime for the worker's Playwright tools. Installed under /root so
+# the executor (uid 10001) can reach it via the 0711 /root traversal bit.
+ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
 
 # Go tools
 COPY --from=go-builder /usr/local/go /usr/local/go
@@ -39,37 +48,57 @@ RUN go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
     go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
     go install github.com/projectdiscovery/httpx/cmd/httpx@latest
 
-# Node.js for frontend
+# Node.js for the frontend
 COPY --from=web-builder /usr/local/bin/node /usr/local/bin/node
 COPY --from=web-builder /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# Agent processes run as uid/gid 10001 (the server's default -exec-uid/gid).
+# A passwd entry is required by programs such as ssh that look up their own user.
+RUN groupadd --gid 10001 artex-exec && \
+    useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
+      --shell /usr/sbin/nologin artex-exec
 
 WORKDIR /app
 
-# Copy built artifacts
+# Built artifacts
 COPY --from=go-builder /neuroartex /app/neuroartex
 COPY --from=go-builder /neuroartex-mcp /app/neuroartex-mcp
 COPY --from=web-builder /web/.next /app/web/.next
 COPY --from=web-builder /web/node_modules /app/web/node_modules
 COPY --from=web-builder /web/package.json /app/web/package.json
+COPY --from=web-builder /web/package-lock.json /app/web/package-lock.json
+COPY --from=web-builder /web/next.config.mjs /app/web/next.config.mjs
+COPY --from=web-builder /web/public /app/web/public
 
-# Copy source for Python tools, skills, agents, MCP configs
+# Runtime sources for Python tools, skills, agents, MCP configs and the native
+# C2 adapter. Schema and versioned migrations are embedded in the Go binary, so
+# no migrations directory is copied. config.json is intentionally NOT baked in:
+# the server starts from ARTEX_PG_* env and defaults (skills at /app/skills),
+# and the isolation self-test requires the config path to be root-only.
 COPY tools/ /app/tools/
 COPY skills/ /app/skills/
 COPY agents_md/ /app/agents_md/
 COPY mcp/ /app/mcp/
 COPY c2/ /app/c2/
-COPY config.example.json /app/config.json
-# Removidos os COPY de deep/gates/voting/planner/memory/learning: diretórios da
-# Phase 6 que não existem no merge (quebravam o build).
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
-    CMD curl -f http://localhost:8080/api/health || exit 1
+# The server's isolation self-test expects the root-owned directories that hold
+# keys/config/data/skills to be unreadable or unwritable by the agent executor.
+RUN chmod 0711 /app /root && \
+    mkdir -p -m 0700 /app/keys && \
+    mkdir -p -m 0755 /app/data /app/reports && \
+    chmod +x /app/neuroartex /app/neuroartex-mcp
 
-EXPOSE 8080 3333
+ENV ARTEX_JWT_KEY_DIR=/app/keys
 
-# Start script
 COPY docker-entrypoint.sh /app/
-RUN chmod +x /app/docker-entrypoint.sh
+RUN chmod 0755 /app/docker-entrypoint.sh
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8787/api/health || exit 1
+
+EXPOSE 8787 3333
+VOLUME ["/app/data", "/app/keys", "/app/reports"]
+
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

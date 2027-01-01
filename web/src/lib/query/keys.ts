@@ -70,4 +70,10 @@ export const queryKeys = {
   skillUsage: (name: string, limit: number) => ["skillUsage", name, limit] as const,
   readSkillFile: (name: string, file: string) => ["readSkillFile", name, file] as const,
   taskJepa: (taskId: string) => ["taskJepa", taskId] as const,
+  neuroartexC2: () => ["neuroartexC2"] as const,
+  neuroartexC2Profiles: (name: string) => ["neuroartexC2Profiles", name] as const,
+  neuroartexC2Sessions: (name: string) => ["neuroartexC2Sessions", name] as const,
+  neuroartexC2Tasks: (name: string, session?: string) => ["neuroartexC2Tasks", name, session ?? ""] as const,
+  neuroartexArsenal: () => ["neuroartexArsenal"] as const,
+  neuroartexChains: () => ["neuroartexChains"] as const,
 };

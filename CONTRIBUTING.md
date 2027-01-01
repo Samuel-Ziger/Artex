@@ -68,17 +68,13 @@ pip install frida-tools r2pipe playwright adb-shell
 | Directory | Language | Purpose |
 |-----------|----------|---------|
 | `cmd/` | Go | Binary entry points |
-| `server/` | Go | HTTP API handlers |
-| `c2/adapters/` | Python | C2 framework adapters |
+| `server/` | Go | HTTP API handlers, native C2 hub, custom arsenal, attack chains |
+| `integration/` | Go | Worker capability + C2 tool bridges |
+| `adpath/` | Go | AD attack path graph + executable steps |
+| `cloudattack/` | Go | Cloud privilege-escalation chains + executable steps |
+| `execx/` | Go | Executor interface used by AD/cloud execution |
+| `c2/adapters/` | Python | C2 framework adapters (including native beacon) |
 | `c2/operations/` | Python | Autonomous C2 operations |
-| `arsenal/` | Go | Custom artifact & TTP management |
-| `workers/` | Go | Worker orchestration, routing, intelligence |
-| `gates/` | Go | Validation gates |
-| `voting/` | Go | Multi-agent consensus |
-| `planner/` | Go | Kill chain planner |
-| `deep/` | Go | Deep execution engine |
-| `memory/` | Go | Persistent shared memory |
-| `learning/` | Go | Self-learning engine |
 | `tools/` | Python | Tool integrations (Radare2, Frida, etc.) |
 | `skills/` | Markdown | Offensive skill definitions |
 | `agents_md/` | Markdown | Agent definitions |

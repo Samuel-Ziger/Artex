@@ -4,21 +4,32 @@ services:
       context: .
       dockerfile: Dockerfile.neuroartex
     container_name: neuroartex
+    init: true
+    stop_grace_period: 30s
     ports:
-      - "8080:8080"
+      - "8787:8787"
       - "3333:3333"
     environment:
-      - DB_HOST=postgres
-      - DB_PORT=5432
-      - DB_NAME=neuroartex
-      - DB_USER=neuroartex
-      - DB_PASS=${NEUROARTEX_DB_PASS:-neuroartex}
-      - NEXT_PUBLIC_API_URL=http://localhost:8080
+      # The backend assembles its PostgreSQL DSN from the ARTEX_PG_* variables
+      # (or a single ARTEX_PG_DSN), and applies schema + migrations itself.
+      - ARTEX_ADDR=0.0.0.0:8787
+      - ARTEX_PG_HOST=postgres
+      - ARTEX_PG_PORT=5432
+      - ARTEX_PG_DBNAME=neuroartex
+      - ARTEX_PG_USER=neuroartex
+      # Casa com POSTGRES_PASSWORD do servico postgres: o knob NEUROARTEX_DB_PASS
+      # precisa valer para os dois lados, senao a auth quebra com senha custom.
+      - ARTEX_PG_PASSWORD=${NEUROARTEX_DB_PASS:-neuroartex}
+      - ARTEX_PG_SSLMODE=disable
+      - ARTEX_JWT_KEY_DIR=/app/keys
+      - AUTOPENTEST_API=http://127.0.0.1:8787
+      - NEXT_PUBLIC_API_URL=http://localhost:8787
     depends_on:
       postgres:
         condition: service_healthy
     volumes:
       - neuroartex-data:/app/data
+      - neuroartex-keys:/app/keys
       - neuroartex-reports:/app/reports
     networks:
       - neuroartex-net
@@ -32,7 +43,7 @@ services:
       POSTGRES_USER: neuroartex
       POSTGRES_PASSWORD: ${NEUROARTEX_DB_PASS:-neuroartex}
     # Sem ports: Postgres fica so na rede interna neuroartex-net (o app usa
-    # DB_HOST=postgres). Para psql local: docker exec -it neuroartex-db psql -U neuroartex
+    # ARTEX_PG_HOST=postgres). Para psql local: docker exec -it neuroartex-db psql -U neuroartex
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -46,6 +57,7 @@ services:
 
 volumes:
   neuroartex-data:
+  neuroartex-keys:
   neuroartex-reports:
   postgres-data:
 

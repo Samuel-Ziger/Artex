@@ -72,6 +72,9 @@ type Server struct {
 
 	nxBridge *neuroArtexBridge // NeuroArtex capability bridge (lazy-init)
 
+	nativeMu  sync.Mutex // serializes native C2 state/task files
+	arsenalMu sync.Mutex // serializes custom arsenal metadata/blobs
+
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
 	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
@@ -1489,7 +1492,27 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/neuroartex/c2/{name}", perm.Authenticated, s.nxDeleteC2)
 	s.handle(mux, "POST /api/neuroartex/c2/{name}/test", perm.Authenticated, s.nxTestC2)
 	s.handle(mux, "GET /api/neuroartex/c2/{name}/sessions", perm.Authenticated, s.nxC2Sessions)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/execute", perm.Authenticated, s.nxC2Execute)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/generate", perm.Authenticated, s.nxC2Generate)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/upload", perm.Authenticated, s.nxC2Upload)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/download", perm.Authenticated, s.nxC2Download)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/kill", perm.Authenticated, s.nxC2Kill)
+	s.handle(mux, "GET /api/neuroartex/c2/{name}/tasks", perm.Authenticated, s.nxListNativeTasks)
+	s.handle(mux, "GET /api/neuroartex/c2/{name}/tasks/{id}", perm.Authenticated, s.nxGetNativeTask)
+	s.handle(mux, "GET /api/neuroartex/c2/{name}/profiles", perm.Authenticated, s.nxListNativeProfiles)
+	s.handle(mux, "POST /api/neuroartex/c2/{name}/profiles", perm.Authenticated, s.nxSaveNativeProfile)
+	s.handle(mux, "DELETE /api/neuroartex/c2/{name}/profiles/{id}", perm.Authenticated, s.nxDeleteNativeProfile)
+	s.handle(mux, "GET /api/neuroartex/arsenal", perm.Authenticated, s.nxListArsenal)
+	s.handle(mux, "POST /api/neuroartex/arsenal", perm.Authenticated, s.nxUploadArsenal)
+	s.handle(mux, "GET /api/neuroartex/arsenal/{id}/download", perm.Authenticated, s.nxDownloadArsenal)
+	s.handle(mux, "DELETE /api/neuroartex/arsenal/{id}", perm.Authenticated, s.nxDeleteArsenal)
+	s.handle(mux, "GET /api/neuroartex/chains", perm.Authenticated, s.nxListChains)
 	s.handle(mux, "GET /api/neuroartex/settings", perm.Authenticated, s.nxNeuroArtexSettings)
+	// Native beacon protocol: authenticated by the beacon/session token in the
+	// Authorization header, never by an operator session.
+	s.handle(mux, "POST /api/neuroartex/beacon/enroll", perm.Public, s.nxBeaconEnroll)
+	s.handle(mux, "POST /api/neuroartex/beacon/{session}/checkin", perm.Public, s.nxBeaconCheckin)
+	s.handle(mux, "POST /api/neuroartex/beacon/{session}/result", perm.Public, s.nxBeaconResult)
 	// MCP CRUD
 	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
 	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)

@@ -50,6 +50,7 @@ func (cb *C2ToolsBridge) ExtraTools() []actool.CoreTool {
 		cb.c2GenerateTool(),
 		cb.c2UploadTool(),
 		cb.c2DownloadTool(),
+		cb.arsenalTool(),
 		cb.installToolTool(),
 		cb.checkToolsTool(),
 		cb.operationPlanTool(),
@@ -59,9 +60,18 @@ func (cb *C2ToolsBridge) ExtraTools() []actool.CoreTool {
 
 // callPython invokes a Python helper script and returns JSON output.
 func (cb *C2ToolsBridge) callPython(script string, args map[string]any) (map[string]any, error) {
-	payload, _ := json.Marshal(args)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	return cb.callPythonContext(ctx, script, args)
+}
+
+// callPythonContext invokes a Python helper script under the given context,
+// streaming the args as JSON on stdin and returning the parsed JSON output.
+func (cb *C2ToolsBridge) callPythonContext(ctx context.Context, script string, args map[string]any) (map[string]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	payload, _ := json.Marshal(args)
 	cmd := exec.CommandContext(ctx, "python3", "-c", script)
 	cmd.Stdin = strings.NewReader(string(payload))
 	cmd.Dir = cb.workDir
@@ -79,6 +89,41 @@ func (cb *C2ToolsBridge) callPython(script string, args map[string]any) (map[str
 		return map[string]any{"raw_output": string(out)}, nil
 	}
 	return result, nil
+}
+
+// ExecuteNative runs a command through a native C2 session, returning the
+// real output and exit code from the adapter's execute action.
+func (cb *C2ToolsBridge) ExecuteNative(ctx context.Context, c2Name, session, command string) (string, int, error) {
+	result, err := cb.callPythonContext(ctx, c2Script("execute", c2Name), map[string]any{
+		"session": session,
+		"command": command,
+	})
+	if err != nil {
+		return "", -1, err
+	}
+	if ok, _ := result["ok"].(bool); !ok && len(result) > 0 {
+		return "", -1, fmt.Errorf("%v", result["error"])
+	}
+	inner, _ := result["result"].(map[string]any)
+	output := ""
+	exitCode := 0
+	if inner != nil {
+		output, _ = inner["output"].(string)
+		if ec, ok := inner["exit_code"].(float64); ok {
+			exitCode = int(ec)
+		} else if ec, ok := inner["exit_code"].(int); ok {
+			exitCode = ec
+		}
+	}
+	return output, exitCode, nil
+}
+
+// nativeExecFunc returns an executor bound to this bridge's C2 config that
+// runs commands on a native session chosen at call time.
+func (cb *C2ToolsBridge) nativeExecFunc() NativeExecutor {
+	return func(ctx context.Context, c2Name, session, command string) (string, int, error) {
+		return cb.ExecuteNative(ctx, c2Name, session, command)
+	}
 }
 
 func (cb *C2ToolsBridge) c2StatusTool() actool.CoreTool {
@@ -178,14 +223,15 @@ func (cb *C2ToolsBridge) c2GenerateTool() actool.CoreTool {
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"c2":       map[string]any{"type": "string", "description": "C2 adapter name"},
-				"protocol": map[string]any{"type": "string", "description": "Callback protocol: https, http, dns, smb", "default": "https"},
-				"host":     map[string]any{"type": "string", "description": "Callback host (your C2 server IP/domain)"},
-				"port":     map[string]any{"type": "integer", "description": "Callback port", "default": 443},
-				"os":       map[string]any{"type": "string", "description": "Target OS: windows, linux, macos", "default": "windows"},
-				"arch":     map[string]any{"type": "string", "description": "Architecture: x64, x86", "default": "x64"},
-				"format":   map[string]any{"type": "string", "description": "Output format: exe, dll, ps1, shellcode, raw"},
-				"save":     map[string]any{"type": "string", "description": "Path to save the generated payload"},
+				"c2":         map[string]any{"type": "string", "description": "C2 adapter name"},
+				"protocol":   map[string]any{"type": "string", "description": "Callback protocol: https, http, dns, smb", "default": "https"},
+				"host":       map[string]any{"type": "string", "description": "Callback host (your C2 server IP/domain)"},
+				"port":       map[string]any{"type": "integer", "description": "Callback port", "default": 443},
+				"os":         map[string]any{"type": "string", "description": "Target OS: windows, linux, macos", "default": "windows"},
+				"arch":       map[string]any{"type": "string", "description": "Architecture: x64, x86", "default": "x64"},
+				"format":     map[string]any{"type": "string", "description": "Output format: exe, dll, ps1, shellcode, raw"},
+				"profile_id": map[string]any{"type": "string", "description": "Native C2 beacon profile ID (native adapter only)"},
+				"save":       map[string]any{"type": "string", "description": "Path to save the generated payload"},
 			},
 			"required": []string{"host"},
 		},
@@ -277,6 +323,74 @@ func (cb *C2ToolsBridge) c2DownloadTool() actool.CoreTool {
 				return actool.Errorf("C2 download failed"), nil
 			}
 			b, _ := json.MarshalIndent(result, "", "  ")
+			return actool.Text(string(b)), nil
+		},
+	})
+}
+
+func (cb *C2ToolsBridge) arsenalDir() string {
+	if p := strings.TrimSpace(os.Getenv("ARTEX_ARSENAL_DIR")); p != "" {
+		return p
+	}
+	cfg := strings.TrimSpace(cb.configPath)
+	if cfg == "" {
+		cfg = strings.TrimSpace(os.Getenv("ARTEX_C2_CONFIG"))
+	}
+	if cfg == "" {
+		cfg = filepath.Join(cb.workDir, "c2", "c2-config.json")
+	}
+	return filepath.Join(filepath.Dir(cfg), "arsenal")
+}
+
+func (cb *C2ToolsBridge) arsenalTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "neuroartex_arsenal",
+		Description: "List custom payloads, beacons, loaders and tools uploaded to the NeuroArtex Custom Arsenal. Returns artifact metadata and the local blob path, which can be passed to neuroartex_c2_upload to deploy it through a C2 session.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "Optional case-insensitive filter over name, description, type, tags and MITRE IDs"},
+			},
+		},
+		ReadOnly:   func(_ json.RawMessage) bool { return true },
+		Concurrent: func(_ json.RawMessage) bool { return true },
+		Run: func(_ context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				Query string `json:"query"`
+			}
+			_ = json.Unmarshal(input, &args)
+			dir := cb.arsenalDir()
+			data, err := os.ReadFile(filepath.Join(dir, "artifacts.json"))
+			if err != nil {
+				if os.IsNotExist(err) {
+					return actool.Text(`{"artifacts": []}`), nil
+				}
+				return actool.Errorf("read custom arsenal: " + err.Error()), nil
+			}
+			var store struct {
+				Artifacts []map[string]any `json:"artifacts"`
+			}
+			if err := json.Unmarshal(data, &store); err != nil {
+				return actool.Errorf("parse custom arsenal: " + err.Error()), nil
+			}
+			q := strings.ToLower(strings.TrimSpace(args.Query))
+			out := make([]map[string]any, 0, len(store.Artifacts))
+			for _, a := range store.Artifacts {
+				if q != "" {
+					hay, _ := json.Marshal(a)
+					if !strings.Contains(strings.ToLower(string(hay)), q) {
+						continue
+					}
+				}
+				if id, _ := a["id"].(string); id != "" {
+					blob := filepath.Join(dir, "blobs", id+".bin")
+					if _, statErr := os.Stat(blob); statErr == nil {
+						a["local_path"] = blob
+					}
+				}
+				out = append(out, a)
+			}
+			b, _ := json.MarshalIndent(map[string]any{"artifacts": out}, "", "  ")
 			return actool.Text(string(b)), nil
 		},
 	})

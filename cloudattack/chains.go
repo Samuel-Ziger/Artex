@@ -1,11 +1,15 @@
 package cloudattack
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/BaaRai/NeuroArtex/execx"
 )
 
 // CloudProvider is an enum of supported cloud providers.
@@ -19,28 +23,28 @@ const (
 
 // CloudCredential holds cloud access credentials.
 type CloudCredential struct {
-	Provider    CloudProvider `json:"provider"`
-	AccessKey   string        `json:"access_key,omitempty"`
-	SecretKey   string        `json:"secret_key,omitempty"`
-	SessionToken string       `json:"session_token,omitempty"`
-	TenantID    string        `json:"tenant_id,omitempty"`
-	ClientID    string        `json:"client_id,omitempty"`
-	ClientSecret string       `json:"client_secret,omitempty"`
-	ProjectID   string        `json:"project_id,omitempty"`
-	ServiceAccountJSON string `json:"service_account_json,omitempty"`
-	Region      string        `json:"region,omitempty"`
+	Provider           CloudProvider `json:"provider"`
+	AccessKey          string        `json:"access_key,omitempty"`
+	SecretKey          string        `json:"secret_key,omitempty"`
+	SessionToken       string        `json:"session_token,omitempty"`
+	TenantID           string        `json:"tenant_id,omitempty"`
+	ClientID           string        `json:"client_id,omitempty"`
+	ClientSecret       string        `json:"client_secret,omitempty"`
+	ProjectID          string        `json:"project_id,omitempty"`
+	ServiceAccountJSON string        `json:"service_account_json,omitempty"`
+	Region             string        `json:"region,omitempty"`
 }
 
 // CloudResource is a discovered cloud resource.
 type CloudResource struct {
-	Provider    CloudProvider `json:"provider"`
-	Type        string        `json:"type"` // ec2, s3, lambda, rds, iam_role, storage_bucket, etc.
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Region      string        `json:"region"`
-	Public      bool          `json:"public"`
+	Provider    CloudProvider     `json:"provider"`
+	Type        string            `json:"type"` // ec2, s3, lambda, rds, iam_role, storage_bucket, etc.
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Region      string            `json:"region"`
+	Public      bool              `json:"public"`
 	Tags        map[string]string `json:"tags,omitempty"`
-	Permissions []string      `json:"permissions,omitempty"`
+	Permissions []string          `json:"permissions,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
@@ -59,13 +63,13 @@ type PrivescTechnique struct {
 
 // PrivescChain is a sequence of techniques to escalate from initial access to a target.
 type PrivescChain struct {
-	Provider      CloudProvider      `json:"provider"`
-	StartAccess   string             `json:"start_access"`
-	TargetAccess  string             `json:"target_access"`
-	Steps         []PrivescStep      `json:"steps"`
-	TotalCost     int                `json:"total_cost"`
-	DetectionRisk string             `json:"detection_risk"`
-	MitreTechniques []string         `json:"mitre_techniques"`
+	Provider        CloudProvider `json:"provider"`
+	StartAccess     string        `json:"start_access"`
+	TargetAccess    string        `json:"target_access"`
+	Steps           []PrivescStep `json:"steps"`
+	TotalCost       int           `json:"total_cost"`
+	DetectionRisk   string        `json:"detection_risk"`
+	MitreTechniques []string      `json:"mitre_techniques"`
 }
 
 // PrivescStep is a single step in an escalation chain.
@@ -92,19 +96,19 @@ type MisconfigFinding struct {
 
 // LateralTarget is a potential target for lateral movement in cloud.
 type LateralTarget struct {
-	Resource    CloudResource `json:"resource"`
-	AccessPath  string        `json:"access_path"`
-	Technique   string        `json:"technique"`
-	Confidence  float64       `json:"confidence"`
+	Resource   CloudResource `json:"resource"`
+	AccessPath string        `json:"access_path"`
+	Technique  string        `json:"technique"`
+	Confidence float64       `json:"confidence"`
 }
 
 // DataExfilTarget is a data source that can be exfiltrated.
 type DataExfilTarget struct {
-	Resource    CloudResource `json:"resource"`
-	DataType    string        `json:"data_type"` // secrets, database, storage, logs
-	Size        string        `json:"size"`
-	Encrypted   bool          `json:"encrypted"`
-	AccessMethod string       `json:"access_method"`
+	Resource     CloudResource `json:"resource"`
+	DataType     string        `json:"data_type"` // secrets, database, storage, logs
+	Size         string        `json:"size"`
+	Encrypted    bool          `json:"encrypted"`
+	AccessMethod string        `json:"access_method"`
 }
 
 // PersistenceMethod is a cloud persistence mechanism.
@@ -119,13 +123,13 @@ type PersistenceMethod struct {
 
 // CloudEngine is the main cloud attack engine.
 type CloudEngine struct {
-	mu             sync.RWMutex
-	awsTechniques  []PrivescTechnique
+	mu              sync.RWMutex
+	awsTechniques   []PrivescTechnique
 	azureTechniques []PrivescTechnique
-	gcpTechniques  []PrivescTechnique
-	persistence    []PersistenceMethod
-	resources      []CloudResource
-	findings       []MisconfigFinding
+	gcpTechniques   []PrivescTechnique
+	persistence     []PersistenceMethod
+	resources       []CloudResource
+	findings        []MisconfigFinding
 }
 
 // NewCloudEngine creates a new cloud attack engine with built-in technique catalogs.
@@ -246,10 +250,10 @@ func (e *CloudEngine) FindPrivescPaths(provider CloudProvider, currentPerms []st
 		}
 
 		chain := PrivescChain{
-			Provider:      provider,
-			StartAccess:   strings.Join(currentPerms, ", "),
-			TargetAccess:  tech.Impact,
-			DetectionRisk: tech.Severity,
+			Provider:        provider,
+			StartAccess:     strings.Join(currentPerms, ", "),
+			TargetAccess:    tech.Impact,
+			DetectionRisk:   tech.Severity,
 			MitreTechniques: []string{tech.MitreID},
 			Steps: []PrivescStep{
 				{
@@ -374,23 +378,23 @@ func (e *CloudEngine) FindDataExfil(resources []CloudResource) []DataExfilTarget
 		switch r.Type {
 		case "s3", "storage_bucket", "blob_container":
 			targets = append(targets, DataExfilTarget{
-				Resource:    r,
-				DataType:    "storage",
-				Encrypted:   r.Metadata["encryption"] == "true",
+				Resource:     r,
+				DataType:     "storage",
+				Encrypted:    r.Metadata["encryption"] == "true",
 				AccessMethod: "api_download",
 			})
 		case "rds", "database", "sql_instance":
 			targets = append(targets, DataExfilTarget{
-				Resource:    r,
-				DataType:    "database",
-				Encrypted:   true,
+				Resource:     r,
+				DataType:     "database",
+				Encrypted:    true,
 				AccessMethod: "snapshot_export",
 			})
 		case "secretsmanager", "key_vault", "secret_manager":
 			targets = append(targets, DataExfilTarget{
-				Resource:    r,
-				DataType:    "secrets",
-				Encrypted:   true,
+				Resource:     r,
+				DataType:     "secrets",
+				Encrypted:    true,
 				AccessMethod: "api_read",
 			})
 		}
@@ -668,9 +672,9 @@ func (e *CloudEngine) enumGCP(cred CloudCredential) []CloudResource {
 	}
 	if instOut := runCLI("gcloud", args...); instOut != nil {
 		var instances []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			Zone string `json:"zone"`
+			ID                string `json:"id"`
+			Name              string `json:"name"`
+			Zone              string `json:"zone"`
 			NetworkInterfaces []struct {
 				AccessConfigs []struct {
 					NatIP string `json:"natIP"`
@@ -768,12 +772,76 @@ func runCLI(name string, args ...string) []byte {
 	return out
 }
 
-// ExecuteChain validates that a privilege escalation chain is structurally sound.
-func (e *CloudEngine) ExecuteChain(chain PrivescChain) (bool, error) {
+// ChainStepResult captures the real outcome of a single escalation step.
+type ChainStepResult struct {
+	Step     PrivescStep `json:"step"`
+	Status   string      `json:"status"` // running, completed, failed, skipped
+	Output   string      `json:"output"`
+	ExitCode int         `json:"exit_code"`
+	Error    string      `json:"error,omitempty"`
+}
+
+// ChainExecution is the result of running a full escalation chain through an
+// executor. Success is true only when every step completed with exit code 0.
+type ChainExecution struct {
+	Chain     PrivescChain      `json:"chain"`
+	Steps     []ChainStepResult `json:"steps"`
+	Success   bool              `json:"success"`
+	TotalTime time.Duration     `json:"total_time"`
+}
+
+// ExecuteChain runs each step's command through exec and reports the real
+// output, exit code and status. It stops at the first failing step and marks
+// the remaining steps as skipped, since later steps depend on earlier ones.
+func (e *CloudEngine) ExecuteChain(ctx context.Context, chain PrivescChain, exec execx.Executor) (*ChainExecution, error) {
 	if len(chain.Steps) == 0 {
-		return false, fmt.Errorf("empty escalation chain")
+		return nil, fmt.Errorf("empty escalation chain")
 	}
-	return true, nil
+	if exec == nil {
+		return nil, fmt.Errorf("no executor configured")
+	}
+
+	start := time.Now()
+	res := &ChainExecution{Chain: chain}
+	success := true
+
+	for i, step := range chain.Steps {
+		sr := ChainStepResult{Step: step, Status: "running"}
+		if strings.TrimSpace(step.Command) == "" {
+			sr.Status = "skipped"
+			sr.Error = "step has no command"
+			res.Steps = append(res.Steps, sr)
+			success = false
+			break
+		}
+
+		out, code, err := exec.Execute(ctx, step.Command)
+		sr.Output = out
+		sr.ExitCode = code
+		switch {
+		case err != nil:
+			sr.Status = "failed"
+			sr.Error = err.Error()
+		case code == 0:
+			sr.Status = "completed"
+		default:
+			sr.Status = "failed"
+			sr.Error = fmt.Sprintf("exit code %d", code)
+		}
+		res.Steps = append(res.Steps, sr)
+
+		if sr.Status != "completed" {
+			success = false
+			for _, rest := range chain.Steps[i+1:] {
+				res.Steps = append(res.Steps, ChainStepResult{Step: rest, Status: "skipped", Error: "previous step failed"})
+			}
+			break
+		}
+	}
+
+	res.Success = success
+	res.TotalTime = time.Since(start)
+	return res, nil
 }
 
 // GetFindings returns all discovered misconfigurations.

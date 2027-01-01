@@ -2725,6 +2725,375 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "POST") throw new Error("demo mode does not support side questions");
   }
 
+  // ── NeuroArtex C2, Custom Arsenal and Attack Chains (demo data) ──
+  if (seg[0] === "neuroartex") {
+    const now = Math.floor(Date.now() / 1000);
+    if (seg[1] === "c2" && seg.length === 2) {
+      if (m === "GET")
+        return {
+          default: "native-lab",
+          adapters: [
+            {
+              name: "native-lab",
+              framework: "native",
+              enabled: true,
+              mode: "native",
+              timeout_seconds: 30,
+              stats: {
+                ready: true,
+                profiles: 2,
+                sessions_active: 3,
+                sessions_total: 5,
+                tasks_queued: 1,
+                tasks_total: 42,
+              },
+            },
+            {
+              name: "sliver-redteam",
+              framework: "sliver",
+              url: "https://sliver.lab.local:31337",
+              enabled: true,
+              mode: "external",
+              timeout_seconds: 45,
+              stats: { ready: true, sessions_active: 1, sessions_total: 1 },
+            },
+            {
+              name: "cobalt-staging",
+              framework: "cobalt_strike",
+              url: "https://cs.lab.local:50050",
+              enabled: false,
+              mode: "external",
+              timeout_seconds: 30,
+              stats: { ready: false },
+            },
+          ],
+        };
+      return { ok: true };
+    }
+    if (seg[1] === "c2" && seg[2] === "native-lab" && seg[3] === "test" && m === "POST")
+      return { ok: true, status: { ready: true, profiles: 2, sessions_active: 3 } };
+    if (seg[1] === "c2" && seg[2] === "native-lab" && seg[3] === "sessions" && m === "GET")
+      return {
+        ok: true,
+        sessions: [
+          {
+            id: "s-7f3a1c",
+            framework: "native",
+            profile_id: "prof-win-01",
+            hostname: "WS-FINANCE-04",
+            username: "svc_backup",
+            ip: "10.20.30.41",
+            os: "Windows 11",
+            arch: "amd64",
+            pid: 4820,
+            integrity: "high",
+            status: "active",
+            sleep: "15s",
+            sleep_seconds: 15,
+            jitter: 20,
+            first_seen: now - 5400,
+            last_checkin: now - 12,
+          },
+          {
+            id: "s-91bd44",
+            framework: "native",
+            profile_id: "prof-linux-02",
+            hostname: "app-prod-02",
+            username: "www-data",
+            ip: "10.20.40.18",
+            os: "Ubuntu 24.04",
+            arch: "amd64",
+            pid: 2214,
+            integrity: "low",
+            status: "active",
+            sleep: "30s",
+            sleep_seconds: 30,
+            jitter: 10,
+            first_seen: now - 86400,
+            last_checkin: now - 48,
+          },
+          {
+            id: "s-c02e88",
+            framework: "native",
+            profile_id: "prof-win-01",
+            hostname: "DC-CORP-01",
+            username: "CORP\\Administrator",
+            ip: "10.20.10.5",
+            os: "Windows Server 2022",
+            arch: "amd64",
+            pid: 640,
+            integrity: "system",
+            status: "active",
+            sleep: "60s",
+            sleep_seconds: 60,
+            jitter: 25,
+            first_seen: now - 3600,
+            last_checkin: now - 30,
+          },
+        ],
+      };
+    if (seg[1] === "c2" && seg[2] === "native-lab" && seg[3] === "profiles") {
+      if (m === "GET")
+        return {
+          profiles: [
+            {
+              id: "prof-win-01",
+              name: "Windows Beacon (HTTPS)",
+              protocol: "https",
+              host: "c2.lab.local",
+              port: 443,
+              beacon_key: "bk_live_9f2a...",
+              sleep: 15,
+              jitter: 20,
+              created_at: now - 1209600,
+              updated_at: now - 86400,
+            },
+            {
+              id: "prof-linux-02",
+              name: "Linux Beacon (HTTP)",
+              protocol: "http",
+              host: "10.20.0.9",
+              port: 8080,
+              beacon_key: "bk_live_4c71...",
+              sleep: 30,
+              jitter: 10,
+              created_at: now - 604800,
+              updated_at: now - 172800,
+            },
+          ],
+        };
+      if (m === "POST") {
+        const id = String(b.id ?? `prof-${Math.random().toString(16).slice(2, 6)}`);
+        return {
+          ok: true,
+          profile: {
+            id,
+            name: String(b.name ?? "New profile"),
+            protocol: String(b.protocol ?? "https"),
+            host: String(b.host ?? "c2.lab.local"),
+            port: Number(b.port ?? 443),
+            beacon_key: "bk_live_demo...",
+            sleep: Number(b.sleep ?? 30),
+            jitter: Number(b.jitter ?? 15),
+            created_at: now,
+            updated_at: now,
+          },
+        };
+      }
+      return { ok: true };
+    }
+    if (seg[1] === "c2" && seg[2] === "native-lab" && seg[3] === "tasks" && seg.length === 4) {
+      const tasks = [
+        {
+          id: "t-1001",
+          session_id: "s-7f3a1c",
+          kind: "shell",
+          command: "whoami /all",
+          status: "completed",
+          output: "corp\\svc_backup\r\nBUILTIN\\Backup Operators",
+          exit_code: 0,
+          created_at: now - 420,
+          dispatched_at: now - 418,
+          completed_at: now - 415,
+          has_result: true,
+        },
+        {
+          id: "t-1002",
+          session_id: "s-91bd44",
+          kind: "shell",
+          command: "id && uname -a",
+          status: "completed",
+          output: "uid=33(www-data) gid=33(www-data)\nLinux app-prod-02 6.8.0-45-generic x86_64",
+          exit_code: 0,
+          created_at: now - 300,
+          dispatched_at: now - 298,
+          completed_at: now - 295,
+          has_result: true,
+        },
+        {
+          id: "t-1003",
+          session_id: "s-c02e88",
+          kind: "upload",
+          remote: "/tmp/tools/SharpHound.exe",
+          filename: "SharpHound.exe",
+          status: "completed",
+          output: "uploaded 1048576 bytes",
+          exit_code: 0,
+          created_at: now - 180,
+          dispatched_at: now - 178,
+          completed_at: now - 176,
+          has_result: true,
+        },
+        {
+          id: "t-1004",
+          session_id: "s-c02e88",
+          kind: "shell",
+          command: "Get-ADUser -Filter * | Measure-Object",
+          status: "queued",
+          created_at: now - 20,
+        },
+      ];
+      const sessionFilter = q.get("session");
+      return { tasks: sessionFilter ? tasks.filter((task) => task.session_id === sessionFilter) : tasks };
+    }
+    if (seg[1] === "c2" && seg[2] === "native-lab" && seg[3] === "tasks" && seg.length === 5) {
+      const task = {
+        id: seg[4],
+        session_id: "s-7f3a1c",
+        kind: "shell",
+        command: "whoami /all",
+        status: "completed",
+        output: "corp\\svc_backup",
+        exit_code: 0,
+        created_at: now - 420,
+        completed_at: now - 415,
+        has_result: true,
+      };
+      return { task, content_base64: m === "GET" ? undefined : btoa("demo output") };
+    }
+    if (seg[1] === "c2" && seg[3] === "generate")
+      return {
+        ok: true,
+        filename: "artex-beacon-windows-amd64.ps1",
+        content: "# NeuroArtex native beacon (demo)\n$beaconKey = 'bk_demo_key'\n$c2 = 'https://c2.lab.local:443'",
+        profile_id: "prof-win-01",
+        protocol: "https",
+        host: "c2.lab.local",
+        port: 443,
+        sleep: 15,
+        jitter: 20,
+      };
+    if (seg[1] === "c2" && (seg[3] === "execute" || seg[3] === "upload" || seg[3] === "download" || seg[3] === "kill"))
+      return {
+        ok: true,
+        queued: true,
+        output: "demo command accepted",
+        exit_code: 0,
+        task: {
+          id: "t-1005",
+          session_id: String(b.session ?? "s-7f3a1c"),
+          kind: seg[3] === "execute" ? "shell" : seg[3],
+          command: String(b.command ?? ""),
+          remote: String(b.remote ?? ""),
+          filename: String(b.filename ?? ""),
+          status: seg[3] === "kill" ? "completed" : "queued",
+          created_at: now,
+        },
+      };
+    if (seg[1] === "arsenal" && seg.length === 2) {
+      if (m === "GET")
+        return {
+          artifacts: [
+            {
+              id: "art-1",
+              name: "SharpHound",
+              type: "tool",
+              platform: "windows",
+              arch: "amd64",
+              description: "BloodHound collector for AD enumeration",
+              tags: ["ad", "collection"],
+              mitre: ["T1087.002", "T1069.002"],
+              filename: "SharpHound.exe",
+              sha256: "6d4f0c2f8a4b3e9c1d7f5a6b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d",
+              size: 1048576,
+              source: "custom",
+              created_at: now - 86400,
+            },
+            {
+              id: "art-2",
+              name: "Seatbelt",
+              type: "tool",
+              platform: "windows",
+              arch: "amd64",
+              description: "Host situational awareness and security posture checks",
+              tags: ["recon", "windows"],
+              mitre: ["T1082"],
+              filename: "Seatbelt.exe",
+              sha256: "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b",
+              size: 786432,
+              source: "custom",
+              created_at: now - 172800,
+            },
+            {
+              id: "art-3",
+              name: "linpeas",
+              type: "script",
+              platform: "linux",
+              arch: "any",
+              description: "Linux local privilege escalation enumeration",
+              tags: ["privesc", "linux"],
+              mitre: ["T1082", "T1087.001"],
+              filename: "linpeas.sh",
+              sha256: "1f2e3d4c5b6a798807162534435261708192a3b4c5d6e7f8091a2b3c4d5e6f70",
+              size: 47104,
+              source: "custom",
+              created_at: now - 259200,
+            },
+          ],
+        };
+      return {
+        ok: true,
+        artifact: {
+          id: "art-new",
+          name: String(b.name ?? "New artifact"),
+          type: String(b.type ?? "tool"),
+          platform: String(b.platform ?? "windows"),
+          filename: String(b.filename ?? "payload.bin"),
+          sha256: "demo",
+          size: 0,
+          source: String(b.source ?? "custom"),
+          created_at: now,
+        },
+      };
+    }
+    if (seg[1] === "arsenal") return { ok: true };
+    if (seg[1] === "chains" && m === "GET")
+      return {
+        chains: [
+          {
+            name: "ad-kerberoast",
+            description: "Kerberoast service accounts, crack tickets and move laterally",
+            category: "active-directory",
+            source: "builtin",
+            triggers: "SPN accounts exposed",
+            chains: "kerberoast -> crack -> pass-the-ticket",
+            steps: 4,
+            dir: "chains/ad/kerberoast",
+          },
+          {
+            name: "aws-privesc-admin",
+            description: "Escalate from IAM write permissions to full administrator",
+            category: "cloud",
+            source: "builtin",
+            triggers: "iam:AttachUserPolicy / iam:CreatePolicyVersion",
+            chains: "create-policy-version -> attach-user-policy",
+            steps: 3,
+            dir: "chains/cloud/aws-privesc",
+          },
+          {
+            name: "win-lolbin-download",
+            description: "Download and stage tooling with signed Windows binaries",
+            category: "post-exploitation",
+            source: "builtin",
+            triggers: "certutil / bitsadmin available",
+            chains: "certutil -> bitsadmin -> expand",
+            steps: 2,
+            dir: "chains/windows/lolbin",
+          },
+          {
+            name: "linux-container-escape",
+            description: "Detect privileged mounts and break out of the container",
+            category: "post-exploitation",
+            source: "user",
+            triggers: "privileged container",
+            chains: "cgroup -> nsenter",
+            steps: 3,
+            dir: "chains/linux/container-escape",
+          },
+        ],
+      };
+  }
+
   // ── Write fallback: succeed without persisting ──
   if (["POST", "PUT", "PATCH", "DELETE"].includes(m)) return { ok: true };
 

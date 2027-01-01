@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/BaaRai/NeuroArtex/cloudattack"
 	"github.com/BaaRai/NeuroArtex/credint"
 	"github.com/BaaRai/NeuroArtex/evasion"
+	"github.com/BaaRai/NeuroArtex/execx"
 	"github.com/BaaRai/NeuroArtex/lolbins"
 	"github.com/BaaRai/NeuroArtex/oob"
 )
@@ -407,6 +409,11 @@ func (r *CapabilityRegistry) Enabled() []Capability {
 // Offensive Capabilities — the bridge to concrete engines
 // --------------------------------------------------------------------------
 
+// NativeExecutor runs a command on a native C2 session. It is the seam that
+// lets the AD and cloud engines drive real target commands through a beacon
+// instead of fabricating a result. nil means native execution is not wired.
+type NativeExecutor func(ctx context.Context, c2Name, session, command string) (output string, exitCode int, err error)
+
 // OffensiveCapabilities holds live instances of every offensive engine.
 // Workers call methods on this struct; it checks the registry before
 // dispatching to the underlying package.
@@ -418,6 +425,10 @@ type OffensiveCapabilities struct {
 	Cloud   *cloudattack.CloudEngine
 	OOB     *oob.Store
 	Burp    *burp.BurpBridge
+
+	// Native executes commands on a native C2 session (wired by the server
+	// through the C2 bridge). When nil, AD/cloud execution is unavailable.
+	Native NativeExecutor
 
 	Registry *CapabilityRegistry
 	Memory   *MemoryManager
@@ -480,20 +491,20 @@ type SuggestedAction struct {
 
 // TaskContext carries execution context from the worker to the bridge.
 type TaskContext struct {
-	EngagementID string              `json:"engagement_id"`
-	TaskID       string              `json:"task_id"`
-	WorkerType   WorkerType  `json:"worker_type"`
-	TargetHost   string              `json:"target_host"`
-	TargetOS     string              `json:"target_os"`
-	Phase        Phase       `json:"phase"`
-	Tags         []string            `json:"tags"`
+	EngagementID string                 `json:"engagement_id"`
+	TaskID       string                 `json:"task_id"`
+	WorkerType   WorkerType             `json:"worker_type"`
+	TargetHost   string                 `json:"target_host"`
+	TargetOS     string                 `json:"target_os"`
+	Phase        Phase                  `json:"phase"`
+	Tags         []string               `json:"tags"`
 	Params       map[string]interface{} `json:"params"`
 }
 
 // Action describes a concrete action a worker is about to take.
 type Action struct {
 	Name       string                 `json:"name"`
-	WorkerType WorkerType     `json:"worker_type"`
+	WorkerType WorkerType             `json:"worker_type"`
 	TargetHost string                 `json:"target_host"`
 	Technique  string                 `json:"technique"`
 	Params     map[string]interface{} `json:"params"`
@@ -1013,7 +1024,7 @@ func (te *TaskEnhancer) ForAPITarget(ctx TaskContext) []SuggestedAction {
 
 	suggestions = append(suggestions, SuggestedAction{
 		Capability: CapAPIFuzzer, Action: "discover_and_fuzz",
-		Reason:  "use ffuf/nuclei/feroxbuster via Bash to discover and fuzz API endpoints",
+		Reason:   "use ffuf/nuclei/feroxbuster via Bash to discover and fuzz API endpoints",
 		Priority: 7,
 	})
 
@@ -1095,6 +1106,54 @@ func (oc *OffensiveCapabilities) execADPath(ctx TaskContext) *CapabilityResult {
 	case "risk_report":
 		report := oc.ADPath.ScoreRisk()
 		result.Data["risk_report"] = report
+	case "execute_path":
+		// Drive a computed attack path on the target through a native C2 session.
+		session, _ := ctx.Params["session"].(string)
+		if oc.Native == nil || session == "" {
+			result.Success = false
+			result.Error = "native C2 session not configured"
+			return result
+		}
+		source, _ := ctx.Params["source"].(string)
+		target, _ := ctx.Params["target"].(string)
+		c2, _ := ctx.Params["c2"].(string)
+		paths := oc.ADPath.ComputePaths(source, target)
+		if len(paths) == 0 {
+			result.Success = false
+			result.Error = "no attack path found"
+			return result
+		}
+		exec := execx.Func(func(c context.Context, command string) (string, int, error) {
+			return oc.Native(c, c2, session, command)
+		})
+		cfg := adpath.ExecutionConfig{
+			Domain:   stringParam(ctx.Params, "domain"),
+			Username: stringParam(ctx.Params, "username"),
+			Hash:     stringParam(ctx.Params, "hash"),
+			Password: stringParam(ctx.Params, "password"),
+			Ticket:   stringParam(ctx.Params, "ticket"),
+			Restrict: boolParam(ctx.Params, "restrict"),
+		}
+		execRes, err := oc.ADPath.Execute(context.Background(), &paths[0], cfg, exec)
+		if err != nil {
+			result.Success = false
+			result.Error = err.Error()
+			return result
+		}
+		result.Success = execRes.Success
+		result.Data["execution"] = execRes
+		for _, sr := range execRes.StepResults {
+			sev := "info"
+			if sr.Status == adpath.StepFailed {
+				sev = "high"
+			}
+			result.Findings = append(result.Findings, Finding{
+				Type: "ad_path_step", Severity: sev,
+				Title:       fmt.Sprintf("AD step %s (%s): %s", sr.Step.Technique, sr.Status, sr.Step.Target.Name),
+				Description: sr.Output,
+				MitreID:     adpath.MitreID(sr.Step.Technique),
+			})
+		}
 	default:
 		nodes := oc.ADPath.GetNodes()
 		edges := oc.ADPath.GetEdges()
@@ -1196,6 +1255,47 @@ func (oc *OffensiveCapabilities) execCloudPrivesc(ctx TaskContext) *CapabilityRe
 		provider = "aws"
 	}
 	result.Data["provider"] = provider
+
+	action, _ := ctx.Params["action"].(string)
+	if action == "execute_chain" {
+		session, _ := ctx.Params["session"].(string)
+		if oc.Native == nil || session == "" {
+			result.Success = false
+			result.Error = "native C2 session not configured"
+			return result
+		}
+		c2, _ := ctx.Params["c2"].(string)
+		perms := parseStringList(ctx.Params["perms"])
+		chains := oc.Cloud.FindPrivescPaths(cloudattack.CloudProvider(provider), perms)
+		if len(chains) == 0 {
+			result.Success = false
+			result.Error = "no privilege escalation chain found for the supplied permissions"
+			return result
+		}
+		exec := execx.Func(func(c context.Context, command string) (string, int, error) {
+			return oc.Native(c, c2, session, command)
+		})
+		execRes, err := oc.Cloud.ExecuteChain(context.Background(), chains[0], exec)
+		if err != nil {
+			result.Success = false
+			result.Error = err.Error()
+			return result
+		}
+		result.Success = execRes.Success
+		result.Data["execution"] = execRes
+		for _, sr := range execRes.Steps {
+			sev := "info"
+			if sr.Status == "failed" {
+				sev = "high"
+			}
+			result.Findings = append(result.Findings, Finding{
+				Type: "cloud_privesc_step", Severity: sev,
+				Title:       fmt.Sprintf("Cloud step %s: %s", sr.Step.Technique, sr.Status),
+				Description: sr.Output,
+			})
+		}
+		return result
+	}
 
 	chains := oc.Cloud.FindPrivescPaths(cloudattack.CloudProvider(provider), nil)
 	result.Data["privesc_chains"] = len(chains)
@@ -1320,4 +1420,43 @@ func formatPathSteps(steps []adpath.PathStep) string {
 		parts = append(parts, fmt.Sprintf("%s -[%s]-> %s", s.Source.Name, s.Technique, s.Target.Name))
 	}
 	return strings.Join(parts, " → ")
+}
+
+// stringParam reads a string parameter, returning "" when absent or untyped.
+func stringParam(params map[string]interface{}, key string) string {
+	v, _ := params[key].(string)
+	return v
+}
+
+// boolParam reads a boolean parameter, returning false when absent or untyped.
+func boolParam(params map[string]interface{}, key string) bool {
+	v, _ := params[key].(bool)
+	return v
+}
+
+// parseStringList accepts either a []string, or a comma-separated string, and
+// returns the normalized list (used for cloud permission sets).
+func parseStringList(v interface{}) []string {
+	switch t := v.(type) {
+	case []string:
+		return t
+	case []interface{}:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, p := range strings.Split(t, ",") {
+			if s := strings.TrimSpace(p); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }

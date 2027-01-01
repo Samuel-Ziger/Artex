@@ -34,8 +34,8 @@ func testBridge(t *testing.T) *ToolsBridge {
 func TestExtraToolsCount(t *testing.T) {
 	tb := testBridge(t)
 	tools := tb.ExtraTools()
-	if len(tools) != 21 {
-		t.Fatalf("expected 21 tools (11 capability + 10 C2), got %d", len(tools))
+	if len(tools) != 24 {
+		t.Fatalf("expected 24 tools (13 capability + 11 C2), got %d", len(tools))
 	}
 }
 
@@ -43,8 +43,8 @@ func TestExtraToolsDisabled(t *testing.T) {
 	tb := testBridge(t)
 	tb.SetEnabled("shield_scan", false)
 	tools := tb.ExtraTools()
-	if len(tools) != 20 {
-		t.Fatalf("expected 20 tools after disabling shield_scan, got %d", len(tools))
+	if len(tools) != 23 {
+		t.Fatalf("expected 23 tools after disabling shield_scan, got %d", len(tools))
 	}
 }
 
@@ -52,8 +52,8 @@ func TestC2ToolsDisabled(t *testing.T) {
 	tb := testBridge(t)
 	tb.SetEnabled("c2_ops", false)
 	tools := tb.ExtraTools()
-	if len(tools) != 11 {
-		t.Fatalf("expected 11 tools after disabling c2_ops, got %d", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("expected 13 tools after disabling c2_ops, got %d", len(tools))
 	}
 }
 
@@ -70,9 +70,11 @@ func TestToolNames(t *testing.T) {
 		"neuroartex_edr_check", "neuroartex_oob_listener",
 		"neuroartex_adversary_profile", "neuroartex_ics_skill",
 		"neuroartex_lolbin_lookup", "neuroartex_credential_correlate",
+		"neuroartex_ad_path", "neuroartex_cloud_chain",
 		"neuroartex_c2_status", "neuroartex_c2_sessions",
 		"neuroartex_c2_execute", "neuroartex_c2_generate",
 		"neuroartex_c2_upload", "neuroartex_c2_download",
+		"neuroartex_arsenal",
 		"neuroartex_install_tool", "neuroartex_check_tools",
 		"neuroartex_operation_plan", "neuroartex_execute_technique",
 	}

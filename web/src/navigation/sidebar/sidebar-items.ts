@@ -7,6 +7,7 @@ import {
   Bug,
   ClipboardList,
   Cpu,
+  Crosshair,
   FolderOpen,
   FolderSync,
   Gauge,
@@ -17,6 +18,7 @@ import {
   MessageSquare,
   Monitor,
   Network,
+  Package,
   Plug,
   Radio,
   ScrollText,
@@ -30,6 +32,7 @@ import {
   Terminal,
   Users,
   Webhook,
+  Workflow,
   Wrench,
 } from "lucide-react";
 
@@ -102,6 +105,16 @@ export const sidebarItems: NavGroup[] = [
       { id: "browser-pentest", title: t("Browser Pentest"), url: "/tools/browser", icon: Monitor },
       { id: "commands", title: t("Tool Execution"), url: "/function/commands", icon: Terminal },
       { id: "llm-records", title: t("LLM Recording"), url: "/function/llm-records", icon: Radio },
+    ],
+  },
+  {
+    id: 4,
+    label: t("Red Team"),
+    items: [
+      { id: "c2-hub", title: t("C2 Hub"), url: "/redteam/c2", icon: Crosshair },
+      { id: "c2-sessions", title: t("C2 Sessions"), url: "/redteam/c2/sessions", icon: Terminal },
+      { id: "custom-arsenal", title: t("Custom Arsenal"), url: "/arsenal/custom", icon: Package },
+      { id: "attack-chains", title: t("Attack Chains"), url: "/redteam/chains", icon: Workflow },
     ],
   },
   {

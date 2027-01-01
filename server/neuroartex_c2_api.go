@@ -29,6 +29,7 @@ type c2ConfigEntry struct {
 	VerifyTLS      *bool          `json:"verify_tls,omitempty"`
 	ClientBin      string         `json:"client_bin,omitempty"`
 	ConfigPath     string         `json:"config_path,omitempty"`
+	StateDir       string         `json:"state_dir,omitempty"`
 	Options        map[string]any `json:"options,omitempty"`
 }
 
@@ -71,6 +72,7 @@ func parseC2Entry(name string, raw map[string]any) c2ConfigEntry {
 	entry.Mode = str("mode")
 	entry.ClientBin = str("client_bin")
 	entry.ConfigPath = str("config_path")
+	entry.StateDir = str("state_dir")
 	if p := str("config_flag", "rc_flag"); p != "" {
 		if entry.Options == nil {
 			entry.Options = map[string]any{}
@@ -95,7 +97,7 @@ func parseC2Entry(name string, raw map[string]any) c2ConfigEntry {
 		"name": true, "id": true, "framework": true, "kind": true, "url": true,
 		"base_url": true, "token": true, "token_env": true, "enabled": true,
 		"timeout_seconds": true, "mode": true, "verify_tls": true,
-		"client_bin": true, "config_path": true, "config_flag": true,
+		"client_bin": true, "config_path": true, "state_dir": true, "config_flag": true,
 		"rc_flag": true, "options": true,
 	}
 	if opts, ok := raw["options"].(map[string]any); ok {
@@ -228,6 +230,9 @@ func (s *Server) saveC2Config(cfg *c2ConfigFile) error {
 		if a.ConfigPath != "" {
 			item["config_path"] = a.ConfigPath
 		}
+		if a.StateDir != "" {
+			item["state_dir"] = a.StateDir
+		}
 		item["enabled"] = c2EntryEnabled(a)
 		adapters[a.Name] = item
 	}
@@ -255,13 +260,22 @@ func (s *Server) nxListC2(w http.ResponseWriter, r *http.Request) {
 		if a.Token != "" {
 			tok = a.Token[:min(4, len(a.Token))] + "****"
 		}
-		masked[i] = map[string]any{
-			"name":      a.Name,
-			"framework": a.Framework,
-			"url":       a.URL,
-			"token":     tok,
-			"enabled":   c2EntryEnabled(a),
+		entry := map[string]any{
+			"name":            a.Name,
+			"framework":       a.Framework,
+			"url":             a.URL,
+			"token":           tok,
+			"enabled":         c2EntryEnabled(a),
+			"mode":            a.Mode,
+			"timeout_seconds": a.TimeoutSeconds,
 		}
+		if isNativeFramework(a.Framework) {
+			entry["state_dir"] = s.nativeC2Dir()
+			if st, err := s.nativeSummary(); err == nil {
+				entry["stats"] = st
+			}
+		}
+		masked[i] = entry
 	}
 	writeJSON(w, 200, map[string]any{"default": cfg.Default, "adapters": masked})
 }
@@ -281,9 +295,15 @@ func (s *Server) nxSaveC2(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "name and framework are required"})
 		return
 	}
-	if entry.URL == "" && strings.ToLower(entry.Framework) != "sliver" && entry.Options["base_url"] == nil {
+	if entry.URL == "" && strings.ToLower(entry.Framework) != "sliver" && !isNativeFramework(entry.Framework) && entry.Options["base_url"] == nil {
 		writeJSON(w, 400, map[string]any{"error": "url is required for this framework"})
 		return
+	}
+	if isNativeFramework(entry.Framework) {
+		entry.StateDir = s.nativeC2Dir()
+		if entry.Mode == "" {
+			entry.Mode = "native"
+		}
 	}
 	cfg, err := s.loadC2Config()
 	if err != nil {
@@ -293,6 +313,16 @@ func (s *Server) nxSaveC2(w http.ResponseWriter, r *http.Request) {
 	found := false
 	for i, a := range cfg.Adapters {
 		if a.Name == entry.Name {
+			// The web UI masks tokens and sends an empty token on edit to mean
+			// "keep the current one"; do not wipe stored credentials.
+			if entry.Token == "" && entry.TokenEnv == "" {
+				if a.Token != "" {
+					entry.Token = a.Token
+				}
+				if a.TokenEnv != "" {
+					entry.TokenEnv = a.TokenEnv
+				}
+			}
 			cfg.Adapters[i] = entry
 			found = true
 			break
@@ -307,6 +337,12 @@ func (s *Server) nxSaveC2(w http.ResponseWriter, r *http.Request) {
 	if err := s.saveC2Config(cfg); err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
+	}
+	if isNativeFramework(entry.Framework) {
+		if err := s.ensureNativeState(); err != nil {
+			writeJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -339,6 +375,15 @@ func (s *Server) nxDeleteC2(w http.ResponseWriter, r *http.Request) {
 // nxTestC2 tests connectivity to a C2 adapter by calling its status() method.
 func (s *Server) nxTestC2(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if entry, err := s.findC2Entry(name); err == nil && isNativeFramework(entry.Framework) {
+		summary, serr := s.nativeSummary()
+		if serr != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": serr.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": summary})
+		return
+	}
 	script := fmt.Sprintf(`
 import sys, json, os
 sys.path.insert(0, %q)
@@ -379,6 +424,15 @@ except Exception as e:
 // nxC2Sessions lists active sessions/beacons from a C2 adapter.
 func (s *Server) nxC2Sessions(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if entry, err := s.findC2Entry(name); err == nil && isNativeFramework(entry.Framework) {
+		sessions, serr := s.nativeSessionsList()
+		if serr != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": serr.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "sessions": sessions})
+		return
+	}
 	script := fmt.Sprintf(`
 import sys, json, os
 sys.path.insert(0, %q)
@@ -433,4 +487,50 @@ func (s *Server) nxNeuroArtexSettings(w http.ResponseWriter, r *http.Request) {
 		"stealth":    true,
 		"edr_check":  true,
 	})
+}
+
+// runC2Action runs one adapter action in the Python C2 runtime. The adapter
+// itself performs the network/CLI call; this function never fabricates a
+// result: Python errors and adapter errors are returned as failures.
+func (s *Server) runC2Action(name, action string, args map[string]any) (map[string]any, error) {
+	if s.m == nil {
+		return nil, fmt.Errorf("server data directory is not available")
+	}
+	script := fmt.Sprintf(`
+import sys, json, os
+sys.path.insert(0, %q)
+os.chdir(%q)
+from c2.c2_adapter import load_adapters
+try:
+    adapters, _ = load_adapters(%q)
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+    sys.exit(0)
+if %q not in adapters:
+    print(json.dumps({"ok": False, "error": "adapter not found"}))
+    sys.exit(0)
+raw = sys.stdin.read()
+args = json.loads(raw) if raw.strip() else {}
+try:
+    result = adapters[%q].perform(%q, **args)
+    print(json.dumps(result))
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+`, s.m.dir, s.m.dir, s.c2ConfigPath(), name, name, action)
+	payload, _ := json.Marshal(args)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-c", script)
+	cmd.Dir = s.m.dir
+	cmd.Stdin = bytes.NewReader(payload)
+	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("c2 %s: %v: %s", action, err, strings.TrimSpace(string(out)))
+	}
+	var result map[string]any
+	if jerr := json.Unmarshal(out, &result); jerr != nil {
+		return nil, fmt.Errorf("c2 %s returned non-JSON output: %s", action, strings.TrimSpace(string(out)))
+	}
+	return result, nil
 }

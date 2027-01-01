@@ -30,6 +30,9 @@ var wantPublicRoutes = []string{
 	"GET /api/auth/chatgpt-plan/callback",
 	"GET /api/health",
 	"GET /api/ready",
+	"POST /api/neuroartex/beacon/enroll",
+	"POST /api/neuroartex/beacon/{session}/checkin",
+	"POST /api/neuroartex/beacon/{session}/result",
 }
 
 // Every API route is registered with a permission, and the public ones are

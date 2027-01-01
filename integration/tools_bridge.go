@@ -36,13 +36,18 @@ func NewToolsBridge(oc *OffensiveCapabilities, ec *EnhancedCapabilities, skillsD
 	if skillsDir != "" && skillsDir != "testdata" {
 		workDir = filepath.Dir(skillsDir)
 	}
-	return &ToolsBridge{
+	c2Bridge := NewC2ToolsBridge(workDir)
+	tb := &ToolsBridge{
 		offensive:    oc,
 		enhanced:     ec,
-		c2Bridge:     NewC2ToolsBridge(workDir),
+		c2Bridge:     c2Bridge,
 		skillsDir:    skillsDir,
 		enabledTools: make(map[string]bool),
 	}
+	if oc != nil {
+		oc.Native = c2Bridge.nativeExecFunc()
+	}
+	return tb
 }
 
 // SetC2ConfigPath points C2 tools at the server's canonical c2-config.json.
@@ -77,7 +82,7 @@ var allToolNames = []string{
 	"shield_scan", "stealth_request", "evasive_payloads",
 	"edr_check", "oob_listener",
 	"adversary_profile", "ics_skill", "lolbin_lookup",
-	"credential_correlate",
+	"credential_correlate", "ad_path", "cloud_chain",
 	"c2_ops", "tool_install", "skill_loader",
 	"honeypot_detect",
 }
@@ -100,6 +105,8 @@ func (tb *ToolsBridge) ExtraTools() []actool.CoreTool {
 		{"ics_skill", tb.icsSkillTool, nil},
 		{"lolbin_lookup", tb.lolbinLookupTool, tb.offensive},
 		{"credential_correlate", tb.credentialCorrelateTool, tb.offensive},
+		{"ad_path", tb.adPathTool, tb.offensive},
+		{"cloud_chain", tb.cloudChainTool, tb.offensive},
 		{"skill_loader", tb.skillLoaderTool, nil},
 		{"honeypot_detect", tb.honeypotDetectTool, nil},
 	}
@@ -665,3 +672,106 @@ var (
 	_                  = evasion.EDRProfile{}
 	_ lolbins.Platform = ""
 )
+
+// adPathTool executes an Active Directory attack path step-by-step through a
+// native C2 session. The agent supplies the C2 session and the path endpoints;
+// optional credentials populate the technique commands.
+func (tb *ToolsBridge) adPathTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "neuroartex_ad_path",
+		Description: "Execute an Active Directory attack path on the target through a native C2 session. Computes the shortest path from source to target, then runs each technique's command on the beacon and reports real per-step output and exit codes.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"c2":       map[string]any{"type": "string", "description": "C2 adapter name (default: the configured default native adapter)"},
+				"session":  map[string]any{"type": "string", "description": "Active native C2 session ID (from neuroartex_c2_sessions)"},
+				"source":   map[string]any{"type": "string", "description": "Starting AD object name or SID"},
+				"target":   map[string]any{"type": "string", "description": "Goal AD object name or SID"},
+				"domain":   map[string]any{"type": "string", "description": "AD domain, e.g. corp.local"},
+				"username": map[string]any{"type": "string", "description": "Username used by the technique commands"},
+				"hash":     map[string]any{"type": "string", "description": "NTLM/AES hash when authenticating with a hash"},
+				"password": map[string]any{"type": "string", "description": "Password when authenticating with a password"},
+				"ticket":   map[string]any{"type": "string", "description": "Path to a ticket file for pass-the-ticket"},
+				"restrict": map[string]any{"type": "boolean", "description": "Use restricted admin mode where applicable"},
+			},
+			"required": []string{"session", "source", "target"},
+		},
+		ReadOnly:   func(_ json.RawMessage) bool { return false },
+		Concurrent: func(_ json.RawMessage) bool { return false },
+		Run: func(_ context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				C2       string `json:"c2"`
+				Session  string `json:"session"`
+				Source   string `json:"source"`
+				Target   string `json:"target"`
+				Domain   string `json:"domain"`
+				Username string `json:"username"`
+				Hash     string `json:"hash"`
+				Password string `json:"password"`
+				Ticket   string `json:"ticket"`
+				Restrict bool   `json:"restrict"`
+			}
+			if err := json.Unmarshal(input, &args); err != nil {
+				return actool.Errorf("invalid input"), nil
+			}
+			res := tb.offensive.execADPath(TaskContext{Params: map[string]any{
+				"action": "execute_path", "c2": args.C2, "session": args.Session,
+				"source": args.Source, "target": args.Target,
+				"domain": args.Domain, "username": args.Username, "hash": args.Hash,
+				"password": args.Password, "ticket": args.Ticket, "restrict": args.Restrict,
+			}})
+			return capabilityToolResult(res), nil
+		},
+	})
+}
+
+// cloudChainTool executes a cloud privilege escalation chain through a native
+// C2 session. The permission set drives which chain is selected.
+func (tb *ToolsBridge) cloudChainTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name:        "neuroartex_cloud_chain",
+		Description: "Execute a cloud privilege escalation chain on the target through a native C2 session. Selects a chain matching the supplied permissions, then runs each step's CLI command on the beacon and reports real per-step output and exit codes.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"c2":       map[string]any{"type": "string", "description": "C2 adapter name (default: the configured default native adapter)"},
+				"session":  map[string]any{"type": "string", "description": "Active native C2 session ID (from neuroartex_c2_sessions)"},
+				"provider": map[string]any{"type": "string", "description": "Cloud provider: aws, azure or gcp", "enum": []string{"aws", "azure", "gcp"}},
+				"perms":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Permissions the compromised identity currently has (e.g. iam:AttachUserPolicy)"},
+			},
+			"required": []string{"session", "provider", "perms"},
+		},
+		ReadOnly:   func(_ json.RawMessage) bool { return false },
+		Concurrent: func(_ json.RawMessage) bool { return false },
+		Run: func(_ context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				C2       string   `json:"c2"`
+				Session  string   `json:"session"`
+				Provider string   `json:"provider"`
+				Perms    []string `json:"perms"`
+			}
+			if err := json.Unmarshal(input, &args); err != nil {
+				return actool.Errorf("invalid input"), nil
+			}
+			res := tb.offensive.execCloudPrivesc(TaskContext{Params: map[string]any{
+				"action": "execute_chain", "c2": args.C2, "session": args.Session,
+				"provider": args.Provider, "perms": args.Perms,
+			}})
+			return capabilityToolResult(res), nil
+		},
+	})
+}
+
+// capabilityToolResult renders a capability result as JSON tool output.
+func capabilityToolResult(res *CapabilityResult) actool.Result {
+	out := map[string]any{
+		"ok":       res.Success,
+		"data":     res.Data,
+		"findings": res.Findings,
+	}
+	if res.Error != "" {
+		out["error"] = res.Error
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	return actool.Text(string(b))
+}

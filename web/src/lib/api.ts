@@ -1,3 +1,17 @@
+import type {
+  NeuroartexActionResult,
+  NeuroartexArsenalArtifact,
+  NeuroartexArsenalInput,
+  NeuroartexC2AdapterInput,
+  NeuroartexC2Config,
+  NeuroartexC2Profile,
+  NeuroartexC2ProfileInput,
+  NeuroartexC2SessionsResponse,
+  NeuroartexChain,
+  NeuroartexGeneratedPayload,
+  NeuroartexTaskDetail,
+  NeuroartexTestResult,
+} from "@/lib/neuroartex";
 import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
@@ -1900,6 +1914,51 @@ export const api = {
   interceptGetJudgeConfig: () => get<JudgeConfig>("/intercept/judge"),
   interceptSetJudgeConfig: (cfg: JudgeConfig) => put<{ ok: boolean }>("/intercept/judge", cfg),
   interceptJudgeUsage: (days = 30) => get<JudgeUsage>(`/intercept/judge/usage?days=${days}`),
+
+  // ---- NeuroArtex C2, Custom Arsenal and Attack Chains ----
+  neuroartexC2: () => get<NeuroartexC2Config>("/neuroartex/c2"),
+  neuroartexSaveC2: (entry: NeuroartexC2AdapterInput & Record<string, unknown>) =>
+    post<{ ok: boolean }>("/neuroartex/c2", entry),
+  neuroartexDeleteC2: (name: string) => del<{ ok: boolean }>(`/neuroartex/c2/${encodeURIComponent(name)}`),
+  neuroartexTestC2: (name: string) => post<NeuroartexTestResult>(`/neuroartex/c2/${encodeURIComponent(name)}/test`),
+  neuroartexC2Sessions: (name: string) =>
+    get<NeuroartexC2SessionsResponse>(`/neuroartex/c2/${encodeURIComponent(name)}/sessions`),
+  neuroartexC2Profiles: (name: string) =>
+    get<{ profiles: NeuroartexC2Profile[] }>(`/neuroartex/c2/${encodeURIComponent(name)}/profiles`),
+  neuroartexSaveC2Profile: (name: string, profile: NeuroartexC2ProfileInput) =>
+    post<{ ok: boolean; profile: NeuroartexC2Profile }>(`/neuroartex/c2/${encodeURIComponent(name)}/profiles`, profile),
+  neuroartexDeleteC2Profile: (name: string, id: string) =>
+    del<{ ok: boolean }>(`/neuroartex/c2/${encodeURIComponent(name)}/profiles/${encodeURIComponent(id)}`),
+  neuroartexC2Execute: (name: string, session: string, command: string) =>
+    post<NeuroartexActionResult>(`/neuroartex/c2/${encodeURIComponent(name)}/execute`, { session, command }),
+  neuroartexC2Upload: (
+    name: string,
+    payload: { session: string; remote: string; filename: string; content_base64: string },
+  ) => post<NeuroartexActionResult>(`/neuroartex/c2/${encodeURIComponent(name)}/upload`, payload),
+  neuroartexC2Download: (name: string, session: string, remote: string) =>
+    post<NeuroartexActionResult>(`/neuroartex/c2/${encodeURIComponent(name)}/download`, { session, remote }),
+  neuroartexC2Kill: (name: string, session: string) =>
+    post<NeuroartexActionResult>(`/neuroartex/c2/${encodeURIComponent(name)}/kill`, { session }),
+  neuroartexC2Generate: (name: string, args: Record<string, unknown>) =>
+    post<NeuroartexGeneratedPayload>(`/neuroartex/c2/${encodeURIComponent(name)}/generate`, args),
+  neuroartexC2Tasks: (name: string, session?: string) =>
+    get<{ tasks: import("@/lib/neuroartex").NeuroartexNativeTask[] }>(
+      `/neuroartex/c2/${encodeURIComponent(name)}/tasks${session ? `?session=${encodeURIComponent(session)}` : ""}`,
+    ),
+  neuroartexC2Task: (name: string, id: string) =>
+    get<NeuroartexTaskDetail>(`/neuroartex/c2/${encodeURIComponent(name)}/tasks/${encodeURIComponent(id)}`),
+  neuroartexArsenal: () => get<{ artifacts: NeuroartexArsenalArtifact[] }>("/neuroartex/arsenal"),
+  neuroartexUploadArsenal: (input: NeuroartexArsenalInput) =>
+    post<{ ok: boolean; artifact: NeuroartexArsenalArtifact }>("/neuroartex/arsenal", input),
+  neuroartexDeleteArsenal: (id: string) => del<{ ok: boolean }>(`/neuroartex/arsenal/${encodeURIComponent(id)}`),
+  neuroartexDownloadArsenal: async (id: string): Promise<{ blob: Blob; filename: string }> => {
+    const r = await apiFetch(`/neuroartex/arsenal/${encodeURIComponent(id)}/download`);
+    if (!r.ok) throw new Error(await errorMessage(r, `GET /neuroartex/arsenal/${id}/download: ${r.status}`));
+    const disposition = r.headers.get("Content-Disposition") ?? "";
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    return { blob: await r.blob(), filename: match?.[1] || `${id}.bin` };
+  },
+  neuroartexChains: () => get<{ chains: NeuroartexChain[] }>("/neuroartex/chains"),
 
   // ---- commands (tool execution history, any tool) ----
   commands: (params?: { task?: string; q?: string; page?: number; size?: number }) => {

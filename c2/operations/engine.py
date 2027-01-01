@@ -42,6 +42,13 @@ class C2OperationsEngine:
             adapter = self._get_adapter(c2_name)
         except C2Error as exc:
             return {"ok": False, "action": action, "error": str(exc)}
+        if action == "generate" and "profile_id" in kwargs:
+            try:
+                import inspect
+                if "profile_id" not in inspect.signature(adapter.generate).parameters:
+                    kwargs.pop("profile_id", None)
+            except Exception:
+                kwargs.pop("profile_id", None)
         return adapter.perform(action, **kwargs)
 
     @staticmethod
@@ -51,7 +58,7 @@ class C2OperationsEngine:
             port = int(cfg.get("port", 443))
         except Exception:
             port = 443
-        return {
+        out = {
             "protocol": cfg.get("protocol", "https"),
             "host": cfg.get("host", ""),
             "port": port,
@@ -60,6 +67,9 @@ class C2OperationsEngine:
             "save": cfg.get("save", ""),
             "fmt": cfg.get("fmt") or cfg.get("format", ""),
         }
+        if cfg.get("profile_id"):
+            out["profile_id"] = cfg.get("profile_id")
+        return out
 
     # === C2 Connection Management ===
 
