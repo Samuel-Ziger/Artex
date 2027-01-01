@@ -2478,6 +2478,9 @@ type createTaskReq struct {
 	// TestAccounts: contas de teste A/B cifradas no cofre da tarefa (Samuel #3), usadas so por task_account_http.
 	TestAccounts    []taskTestAccountReq `json:"test_accounts,omitempty"`
 	RequiredHeaders map[string]string    `json:"required_headers,omitempty"`
+	// Optional Bug Bounty identification: resolve {username} only for that category.
+	BugBountyUsernameMode string `json:"bug_bounty_username_mode,omitempty"`
+	BugBountyUsername     string `json:"bug_bounty_username,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2493,6 +2496,24 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
+	}
+	if req.BugBountyUsernameMode != "" {
+		isBugBounty := false
+		if req.CategoryID != nil {
+			category, err := s.m.pg.GetTaskCategory(*req.CategoryID)
+			if err != nil {
+				writeErr(w, 500, "não foi possível consultar a categoria da tarefa")
+				return
+			}
+			isBugBounty = category != nil && isBugBountyCategoryName(category.Name)
+		}
+		configured := s.m.pg.GetSettingString(settingBugBountyUsername, "")
+		resolved, err := resolveBugBountyHeaders(req.BugBountyUsernameMode, req.BugBountyUsername, configured, isBugBounty, req.RequiredHeaders)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		req.RequiredHeaders = resolved
 	}
 	requiredHeaders := make([]db.TaskRequiredHeader, 0, len(req.RequiredHeaders))
 	for name, value := range req.RequiredHeaders {
@@ -2527,10 +2548,6 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if n := req.HypothesisBranches; n != nil && *n != 0 && (*n < db.MinBranches || *n > db.MaxBranches) {
 		writeErr(w, 400, fmt.Sprintf("hypothesis_branches must be 0 or between %d and %d", db.MinBranches, db.MaxBranches))
-		return
-	}
-	if err := goalGateCheck(req.Goal); err != nil {
-		writeErr(w, 400, err.Error())
 		return
 	}
 	if req.TimeoutSeconds < 0 {
@@ -2568,6 +2585,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	engagement, interceptRules, description, restrictions, err := prepareTaskEngagement(req.Description, req.ScopeTargets, req.ExcludedTargets, req.ScopeRestrictions, interceptRules, req.TargetGate)
 	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := goalGateCheck(req.Goal, engagement.In); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -5233,6 +5254,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		}
 	}
 	return map[string]any{
+		"bug_bounty_username":              s.m.pg.GetSettingString(settingBugBountyUsername, ""),
 		"traffic_capture":                  s.m.TrafficEnabled(),
 		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
 		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
@@ -5319,8 +5341,9 @@ func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 // off, agents get no proxy config, no traffic tools, and no proxy prompt content.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrafficCapture      *bool `json:"traffic_capture"`
-		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
+		BugBountyUsername   *string `json:"bug_bounty_username"`
+		TrafficCapture      *bool   `json:"traffic_capture"`
+		AgentTrafficBinding *bool   `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
 		TrafficRetentionDays *int  `json:"traffic_retention_days"`
 		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
@@ -5390,6 +5413,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		{"python_interpreter", req.PythonInterp},
 		{"notify_public_base_url", req.PublicBaseURL},
 		{"noise_profile", req.NoiseProfile},
+		{"bug_bounty_username", req.BugBountyUsername},
 	} {
 		if f.value != nil && strings.ContainsRune(*f.value, 0) {
 			writeErr(w, 400, f.name+" must not contain a NUL character")
@@ -5451,6 +5475,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
 		return
 	}
+	if req.BugBountyUsername != nil && *req.BugBountyUsername != "" && !validBugBountyUsername(*req.BugBountyUsername) {
+		writeErr(w, 400, "nome de usuário Bugcrowd inválido: use até 80 caracteres (letras, números, ponto, hífen ou sublinhado)")
+		return
+	}
 	if req.Workers != nil && *req.Workers <= 0 {
 		writeErr(w, 400, "workers must be >0")
 		return
@@ -5481,6 +5509,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Workers != nil {
 		values[settingWorkers] = strconv.Itoa(*req.Workers)
+	}
+	if req.BugBountyUsername != nil {
+		values[settingBugBountyUsername] = *req.BugBountyUsername
 	}
 	if req.PythonInterp != nil {
 		values[settingPythonInterp] = strings.TrimSpace(*req.PythonInterp)

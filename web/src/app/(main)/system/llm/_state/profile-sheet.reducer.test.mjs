@@ -191,6 +191,15 @@ test("model picker: loading clears the list and filter, closing clears the filte
   assert.equal(picked.models.open, false);
 });
 
+test("switching Codex models clears an effort the new model may not support", () => {
+  const sol = reduce([{ type: "formFieldChanged", patch: { format: "codex-cli", model: "gpt-6-sol", effort: "ultra" } }]);
+  const luna = reduce([{ type: "modelPicked", model: "gpt-6-luna" }], sol);
+  assert.equal(luna.form.model, "gpt-6-luna");
+  assert.equal(luna.form.effort, "none");
+  const sameModel = reduce([{ type: "modelPicked", model: "gpt-6-sol" }], sol);
+  assert.equal(sameModel.form.effort, "ultra");
+});
+
 test("opened replaces the form and drops the model list", () => {
   const busy = reduce([
     { type: "modelsLoaded", models: ["x"] },

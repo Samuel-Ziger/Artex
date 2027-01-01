@@ -37,19 +37,9 @@ type codexOutput struct {
 }
 
 func newCodexCLIProvider(c Config) (llm.Provider, error) {
-	if c.Model != "gpt-6-sol" && c.Model != "gpt-5.6-sol" {
-		return nil, fmt.Errorf("Codex CLI Daybreak aceita apenas modelos Sol: %q", c.Model)
-	}
-	effort := c.ReasoningEffort
-	if effort == "" {
-		effort = "ultra"
-	}
-	validEffort := false
-	for _, value := range []string{"low", "medium", "high", "xhigh", "max", "ultra"} {
-		validEffort = validEffort || effort == value
-	}
-	if !validEffort {
-		return nil, fmt.Errorf("esforço do Codex CLI não suportado: %q", effort)
+	effort, err := ResolveCodexCLIDaybreakEffort(c.Model, c.ReasoningEffort)
+	if err != nil {
+		return nil, err
 	}
 	bin := strings.TrimSpace(os.Getenv("ARTEX_CODEX_BIN"))
 	if bin == "" {

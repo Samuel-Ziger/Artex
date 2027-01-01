@@ -7,8 +7,9 @@ import (
 	"unicode/utf8"
 )
 
-// Ambiguity gate (ouroboros take, #99): a task goal must name a concrete target
-// and be long enough to carry a testable objective before any token is spent.
+// Ambiguity gate (ouroboros take, #99): a task must name a concrete target in
+// its goal or validated structured scope, and have a testable objective before
+// any token is spent.
 // The live failure this guards against: a benchmark task whose goal named no
 // target URL passed creation silently and the planner sent every worker to an
 // unrelated asset. A goal that is deliberately target-less (pure analysis over
@@ -24,20 +25,20 @@ var (
 	goalPathRE       = regexp.MustCompile(`(?i)(^|\s)/[a-z0-9_-]+(/[a-z0-9_.-]+)+`)
 )
 
-// goalGateCheck returns a descriptive error when the goal is too ambiguous to
-// dispatch workers against. Order: explicit opt-out, length floor, target
-// presence (URL, domain, IPv4, localhost:port, or absolute path).
-func goalGateCheck(goal string) error {
+// goalGateCheck returns a descriptive error when the task is too ambiguous to
+// dispatch workers against. normalizedScopeTargets must come from
+// db.PrepareEngagementScope, never directly from a request body.
+func goalGateCheck(goal string, normalizedScopeTargets []string) error {
 	g := strings.TrimSpace(goal)
 	if goalTargetlessRE.MatchString(g) {
 		return nil
 	}
 	if utf8.RuneCountInString(g) < goalMinLen {
-		return errors.New("goal is too short to carry a testable objective (min 80 chars): name the target and what counts as success; add the literal marker [targetless] only for genuinely target-less analysis tasks")
+		return errors.New("objetivo curto demais para uma verificação testável (mínimo de 80 caracteres): descreva o que será verificado e o resultado esperado; use [targetless] apenas em análises sem alvo")
 	}
-	if goalURLRE.MatchString(g) || goalDomainRE.MatchString(g) ||
+	if len(normalizedScopeTargets) > 0 || goalURLRE.MatchString(g) || goalDomainRE.MatchString(g) ||
 		goalIPv4RE.MatchString(g) || goalLocalhostRE.MatchString(g) || goalPathRE.MatchString(g) {
 		return nil
 	}
-	return errors.New("goal names no target: include the URL/host/IP/path under test (or the literal marker [targetless] for target-less analysis tasks) so workers cannot be dispatched against an unrelated asset")
+	return errors.New("o objetivo não identifica um alvo: informe URL, domínio, IP ou caminho no objetivo ou adicione um alvo em Alvos no escopo; use [targetless] apenas em análises sem alvo")
 }

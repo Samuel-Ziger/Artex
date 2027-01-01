@@ -197,6 +197,10 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
         form: {
           ...form,
           model: id,
+          // The old model's explicit effort may be unsupported by the new
+          // Codex model (for example Sol Ultra -> Luna Max). The server will
+          // resolve the maximum effort for this model when saving.
+          effort: form.format === "codex-cli" && id !== form.model ? "none" : form.effort,
           catalogFormat: format,
           ...(setFormat && { format: compatible ? "openai" : format, compatPreset: compatible }),
           contextMode: form.contextMode === "manual" ? "manual" : defaultMode,
@@ -213,6 +217,7 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
         form: {
           ...state.form,
           model: action.model,
+          effort: changed && state.form.format === "codex-cli" ? "none" : state.form.effort,
           contextMode,
           catalogFormat: changed ? undefined : state.form.catalogFormat,
           limits: modelLimitsFor(state.models.limits, action.model),

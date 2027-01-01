@@ -469,6 +469,9 @@ export const api = {
     taskMode?: "goal" | "coverage" | "ctf";
     coverageProfile?: CoverageProfile;
     completionMode?: "automatic" | "manual";
+    bugBountyUsernameMode?: "default" | "none" | "custom";
+    bugBountyUsername?: string;
+    requiredHeaders?: Record<string, string>;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     testAccounts?: {
@@ -501,6 +504,9 @@ export const api = {
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       completion_mode: input.completionMode ?? "automatic",
+      bug_bounty_username_mode: input.bugBountyUsernameMode,
+      bug_bounty_username: input.bugBountyUsername,
+      required_headers: input.requiredHeaders,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       test_accounts: input.testAccounts ?? [],

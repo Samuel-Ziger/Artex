@@ -1,3 +1,5 @@
+import { taskCategoryPreset } from "@/lib/task-category-presets";
+
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./create-task-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -61,4 +63,20 @@ test("android_apk coverage profile can be selected and resets on taskCreated", (
 
   const reset = reduce([{ type: "taskCreated" }], selected);
   assert.equal(reset.form.coverageProfile, "web_api");
+});
+
+test("selecting Bug Bounty or Pentest replaces stale description and goal immediately", () => {
+  const bugBounty = taskCategoryPreset("Bug Bounty");
+  const pentest = taskCategoryPreset("Pentest");
+  assert.ok(bugBounty);
+  assert.ok(pentest);
+  const withOldText = reduce([
+    { type: "formFieldChanged", patch: { description: "texto antigo", goal: "meta antiga" } },
+    { type: "categorySelected", categoryID: 4, preset: bugBounty },
+  ]);
+  assert.equal(withOldText.form.description, bugBounty.description);
+  assert.equal(withOldText.form.goal, bugBounty.goal);
+  const switched = reduce([{ type: "categorySelected", categoryID: 5, preset: pentest }], withOldText);
+  assert.equal(switched.form.description, pentest.description);
+  assert.equal(switched.form.goal, pentest.goal);
 });

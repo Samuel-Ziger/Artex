@@ -16,6 +16,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -125,10 +126,11 @@ import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
-import { taskCategoryPreset } from "@/lib/task-category-presets";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
+import { queryKeys } from "@/lib/query/keys";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { isBugBountyCategory, taskCategoryPreset } from "@/lib/task-category-presets";
 import {
   excerptKey,
   GOAL_HOVER_DELAY_MS,
@@ -2810,7 +2812,7 @@ function CategoryPicker({
 }: {
   categories: TaskCategory[];
   value?: number;
-  onValueChange: (categoryID?: number) => void;
+  onValueChange: (categoryID?: number, categoryName?: string) => void;
   onCategoryCreated: () => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }) {
@@ -2843,7 +2845,7 @@ function CategoryPicker({
     // An exact same-name category already exists: select it directly instead of creating a duplicate.
     const existing = allCategories.find((c) => c.name.toLowerCase() === lower);
     if (existing) {
-      onValueChange(existing.id);
+      onValueChange(existing.id, existing.name);
       setInputValue("");
       return;
     }
@@ -2851,7 +2853,7 @@ function CategoryPicker({
     try {
       const created = await api.createTaskCategory(trimmed);
       setLocalExtra((prev) => [...prev, created]);
-      onValueChange(created.id);
+      onValueChange(created.id, created.name);
       setInputValue("");
       onCategoryCreated();
       toast.success(t('Category "{name}" created', { name: created.name }));
@@ -2869,9 +2871,9 @@ function CategoryPicker({
       multiple
       value={selectedIDs}
       onValueChange={(next: string[]) => {
-        // Single select: keep the most recently selected one; removing the chip (clearing) returns to uncategorized.
-        const last = next[next.length - 1];
-        onValueChange(last ? Number(last) : undefined);
+        // Base UI may return IDs in item order, so find the newly added ID instead of assuming it is last.
+        const selected = next.find((id) => !selectedIDs.includes(id)) ?? next[0];
+        onValueChange(selected ? Number(selected) : undefined, selected ? byID.get(selected)?.name : undefined);
         setInputValue("");
       }}
       inputValue={inputValue}
@@ -3491,8 +3493,7 @@ function CreateTaskSheet({
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
-  // Samuel's create-side fields: scope targets/exclusions/restrictions, manual-completion gate, test accounts and the
-  // category-preset tracker. NeuroArtex's create-task-sheet.reducer does not model these, so they stay as local state.
+  // Scope and program-specific fields are local to the creation sheet.
   const [scopeTargetsText, setScopeTargetsText] = React.useState("");
   const [excludedTargetsText, setExcludedTargetsText] = React.useState("");
   const [scopeRestrictions, setScopeRestrictions] = React.useState("");
@@ -3500,38 +3501,42 @@ function CreateTaskSheet({
   const [testAccounts, setTestAccounts] = React.useState<
     Record<
       "A" | "B",
-      { mode: "none" | "existing" | "create"; username: string; password: string; role_name: string; organization: string }
+      {
+        mode: "none" | "existing" | "create";
+        username: string;
+        password: string;
+        role_name: string;
+        organization: string;
+      }
     >
   >({
     A: { mode: "none", username: "", password: "", role_name: "", organization: "" },
     B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
   });
-  const lastCategoryPresetRef = React.useRef<{ description: string; goal: string } | null>(null);
+  const [selectedCategoryName, setSelectedCategoryName] = React.useState<string | undefined>();
+  const [bugBountyUsernameMode, setBugBountyUsernameMode] = React.useState<"default" | "none" | "custom">("default");
+  const [bugBountyUsername, setBugBountyUsername] = React.useState("");
+  const [requiredHeaders, setRequiredHeaders] = React.useState<{ id: number; name: string; value: string }[]>([]);
+  const nextHeaderIDRef = React.useRef(0);
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
+  const defaultBugBountyUsername = settingsQuery.data?.bug_bounty_username?.trim() ?? "";
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
-  const categoryPreset = taskCategoryPreset(categories.find((category) => category.id === categoryID)?.name);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only when the resolved category preset changes, not on every description/goal keystroke.
-  React.useEffect(() => {
-    if (!categoryPreset) return;
-    // description/goal/selectedTemplateID are reducer-managed, so update them via dispatch; completionMode stays local (the reducer does not model it).
-    dispatch({
-      type: "formFieldChanged",
-      patch: {
-        description:
-          !description.trim() || description === lastCategoryPresetRef.current?.description
-            ? categoryPreset.description
-            : description,
-        goal: !goal.trim() || goal === lastCategoryPresetRef.current?.goal ? categoryPreset.goal : goal,
-        selectedTemplateID: null,
-      },
-    });
-    setCompletionMode("manual");
-    lastCategoryPresetRef.current = categoryPreset;
-  }, [categoryPreset]);
+  const categoryName = categories.find((category) => category.id === categoryID)?.name ?? selectedCategoryName;
+  const categoryPreset = taskCategoryPreset(categoryName);
+  const isBugBounty = isBugBountyCategory(categoryName);
+
+  function selectCategory(id?: number, name?: string) {
+    const resolvedName = name ?? categories.find((category) => category.id === id)?.name;
+    const preset = taskCategoryPreset(resolvedName);
+    setSelectedCategoryName(resolvedName);
+    dispatch({ type: "categorySelected", categoryID: id, preset });
+    if (preset) setCompletionMode("manual");
+  }
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3578,11 +3583,59 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
-    const scopeTargets = scopeTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const excludedTargets = excludedTargetsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const scopeTargets = scopeTargetsText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const excludedTargets = excludedTargetsText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
     if (categoryPreset && scopeTargets.length === 0) {
       toast.error("Informe pelo menos um alvo autorizado para esta categoria");
       return;
+    }
+    const headerMap: Record<string, string> = Object.create(null);
+    if (isBugBounty) {
+      if (bugBountyUsernameMode === "default" && !defaultBugBountyUsername) {
+        toast.error("Cadastre um username padrão em Configurações ou selecione outra opção nesta tarefa");
+        return;
+      }
+      if (bugBountyUsernameMode === "custom" && !bugBountyUsername.trim()) {
+        toast.error("Informe o username desta tarefa");
+        return;
+      }
+      if (requiredHeaders.length > 16) {
+        toast.error("Informe no máximo 16 cabeçalhos de identificação");
+        return;
+      }
+      const seenHeaders = new Set<string>();
+      for (const header of requiredHeaders) {
+        const headerName = header.name.trim();
+        const headerValue = header.value.trim();
+        if (!/^X-[!#$%&'*+.^_`|~0-9A-Za-z-]{1,78}$/i.test(headerName)) {
+          toast.error("O nome deve ser um cabeçalho X-* válido, com até 80 caracteres");
+          return;
+        }
+        if (!headerValue || headerValue.length > 512 || /[^\x20-\x7e]/.test(headerValue)) {
+          toast.error("O valor do cabeçalho deve ter até 512 caracteres ASCII imprimíveis");
+          return;
+        }
+        if (seenHeaders.has(headerName.toLowerCase())) {
+          toast.error("Há cabeçalhos de identificação com nomes repetidos");
+          return;
+        }
+        if (bugBountyUsernameMode === "none" && headerValue.includes("{username}")) {
+          toast.error("O cabeçalho usa {username}, mas esta tarefa está sem username");
+          return;
+        }
+        seenHeaders.add(headerName.toLowerCase());
+        headerMap[headerName] = headerValue;
+      }
+      if (bugBountyUsernameMode !== "none" && !Object.values(headerMap).some((value) => value.includes("{username}"))) {
+        toast.error("Adicione um cabeçalho de identificação com {username} ou escolha não usar username");
+        return;
+      }
     }
     for (const slot of ["A", "B"] as const) {
       const account = testAccounts[slot];
@@ -3605,7 +3658,18 @@ function CreateTaskSheet({
         scopeRestrictions: scopeRestrictions.trim(),
         testAccounts: (["A", "B"] as const).flatMap((slot) => {
           const account = testAccounts[slot];
-          return account.mode === "none" ? [] : [{ slot, mode: account.mode, username: account.username.trim(), password: account.password, role_name: account.role_name.trim(), organization: account.organization.trim() }];
+          return account.mode === "none"
+            ? []
+            : [
+                {
+                  slot,
+                  mode: account.mode,
+                  username: account.username.trim(),
+                  password: account.password,
+                  role_name: account.role_name.trim(),
+                  organization: account.organization.trim(),
+                },
+              ];
         }),
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
@@ -3620,6 +3684,9 @@ function CreateTaskSheet({
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
         completionMode,
+        bugBountyUsernameMode: isBugBounty ? bugBountyUsernameMode : undefined,
+        bugBountyUsername: isBugBounty && bugBountyUsernameMode === "custom" ? bugBountyUsername.trim() : undefined,
+        requiredHeaders: isBugBounty ? headerMap : undefined,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3643,7 +3710,10 @@ function CreateTaskSheet({
         B: { mode: "none", username: "", password: "", role_name: "", organization: "" },
       });
       setCompletionMode("automatic");
-      lastCategoryPresetRef.current = null;
+      setSelectedCategoryName(undefined);
+      setBugBountyUsernameMode("default");
+      setBugBountyUsername("");
+      setRequiredHeaders([]);
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
@@ -3687,7 +3757,7 @@ function CreateTaskSheet({
                 dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
               }
               onApply={(template) => {
-                lastCategoryPresetRef.current = null;
+                setSelectedCategoryName(categories.find((category) => category.id === template.category_id)?.name);
                 dispatch({
                   type: "templateApplied",
                   template: {
@@ -3714,7 +3784,7 @@ function CreateTaskSheet({
               <CategoryPicker
                 categories={categories}
                 value={categoryID}
-                onValueChange={(id) => dispatch({ type: "formFieldChanged", patch: { categoryID: id } })}
+                onValueChange={selectCategory}
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
@@ -3733,10 +3803,13 @@ function CreateTaskSheet({
                     // description/goal/selectedTemplateID are reducer-managed; completionMode is local to this component.
                     dispatch({
                       type: "formFieldChanged",
-                      patch: { description: categoryPreset.description, goal: categoryPreset.goal, selectedTemplateID: null },
+                      patch: {
+                        description: categoryPreset.description,
+                        goal: categoryPreset.goal,
+                        selectedTemplateID: null,
+                      },
                     });
                     setCompletionMode("manual");
-                    lastCategoryPresetRef.current = categoryPreset;
                   }}
                 >
                   Restaurar descrição e objetivo da categoria
@@ -3744,7 +3817,9 @@ function CreateTaskSheet({
               )}
             </Field>
             <div className="grid gap-2">
-              <Label htmlFor="scope-targets">Alvos autorizados{categoryPreset ? " (obrigatório)" : " (opcional)"}</Label>
+              <Label htmlFor="scope-targets">
+                Alvos autorizados{categoryPreset ? " (obrigatório)" : " (opcional)"}
+              </Label>
               <Textarea
                 id="scope-targets"
                 className="min-h-28 font-mono text-sm"
@@ -3752,7 +3827,10 @@ function CreateTaskSheet({
                 value={scopeTargetsText}
                 onChange={(e) => setScopeTargetsText(e.target.value)}
               />
-              <p className="text-muted-foreground text-xs">Um alvo por linha: domínio exato, *.domínio, IP, CIDR ou URL. URLs são tratadas pelo host. Os alvos entram no escopo e nas regras de liberação da tarefa.</p>
+              <p className="text-muted-foreground text-xs">
+                Um alvo por linha: domínio exato, *.domínio, IP, CIDR ou URL. URLs são tratadas pelo host. Os alvos
+                entram no escopo e nas regras de liberação da tarefa.
+              </p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="excluded-targets">Alvos fora de escopo</Label>
@@ -3763,7 +3841,9 @@ function CreateTaskSheet({
                 value={excludedTargetsText}
                 onChange={(e) => setExcludedTargetsText(e.target.value)}
               />
-              <p className="text-muted-foreground text-xs">Um alvo por linha. As exclusões viram regras de bloqueio e prevalecem sobre os alvos autorizados.</p>
+              <p className="text-muted-foreground text-xs">
+                Um alvo por linha. As exclusões viram regras de bloqueio e prevalecem sobre os alvos autorizados.
+              </p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="scope-restrictions">Regras e restrições do programa</Label>
@@ -3775,29 +3855,155 @@ function CreateTaskSheet({
                 onChange={(e) => setScopeRestrictions(e.target.value)}
               />
             </div>
+            {isBugBounty && (
+              <div className="grid gap-4 rounded-md border p-4">
+                <div>
+                  <p className="text-sm font-medium">Identificação no programa de Bug Bounty</p>
+                  <p className="text-muted-foreground text-xs">
+                    Configure o cabeçalho exigido pelas regras deste programa. Nenhum cabeçalho é presumido.
+                  </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="bug-bounty-username-mode">Username usado nesta tarefa</Label>
+                  <NativeSelect
+                    id="bug-bounty-username-mode"
+                    value={bugBountyUsernameMode}
+                    onChange={(event) => setBugBountyUsernameMode(event.target.value as typeof bugBountyUsernameMode)}
+                  >
+                    <NativeSelectOption value="default">
+                      Usar padrão global
+                      {defaultBugBountyUsername ? ` (${defaultBugBountyUsername})` : " (não configurado)"}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="none">Não usar username</NativeSelectOption>
+                    <NativeSelectOption value="custom">Substituir nesta tarefa</NativeSelectOption>
+                  </NativeSelect>
+                  {bugBountyUsernameMode === "custom" && (
+                    <Input
+                      aria-label="Username desta tarefa"
+                      autoComplete="off"
+                      placeholder="Username do programa"
+                      value={bugBountyUsername}
+                      onChange={(event) => setBugBountyUsername(event.target.value)}
+                    />
+                  )}
+                  {settingsQuery.isError && (
+                    <p className="text-xs text-destructive">Não foi possível carregar o username padrão global.</p>
+                  )}
+                </div>
+                <div className="grid gap-2">
+                  <Label>Cabeçalhos X-* de identificação exigidos pelo programa</Label>
+                  {requiredHeaders.map((header, index) => (
+                    <div key={header.id} className="flex flex-wrap items-center gap-2">
+                      <Input
+                        className="min-w-40 flex-1 font-mono"
+                        aria-label={`Nome do cabeçalho ${index + 1}`}
+                        placeholder="X-Nome-Do-Cabecalho"
+                        value={header.name}
+                        onChange={(event) =>
+                          setRequiredHeaders((current) =>
+                            current.map((item, i) => (i === index ? { ...item, name: event.target.value } : item)),
+                          )
+                        }
+                      />
+                      <Input
+                        className="min-w-44 flex-1 font-mono"
+                        aria-label={`Valor do cabeçalho ${index + 1}`}
+                        placeholder="Valor ou template: bc-{username}"
+                        value={header.value}
+                        onChange={(event) =>
+                          setRequiredHeaders((current) =>
+                            current.map((item, i) => (i === index ? { ...item, value: event.target.value } : item)),
+                          )
+                        }
+                      />
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Remover cabeçalho ${index + 1}`}
+                        onClick={() => setRequiredHeaders((current) => current.filter((_, i) => i !== index))}
+                      >
+                        <TrashIcon />
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() => {
+                      nextHeaderIDRef.current += 1;
+                      setRequiredHeaders((current) => [
+                        ...current,
+                        { id: nextHeaderIDRef.current, name: "", value: "" },
+                      ]);
+                    }}
+                  >
+                    <PlusIcon className="size-4" /> Adicionar cabeçalho
+                  </Button>
+                  <p className="text-muted-foreground text-xs">
+                    Use {"{username}"} no valor para inserir o username escolhido. Também é possível informar um valor
+                    literal.
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="grid gap-3 rounded-md border p-4">
               <div>
                 <p className="text-sm font-medium">Contas próprias de teste (opcional)</p>
-                <p className="text-muted-foreground text-xs">Deixe as duas como “Sem conta” para testar sem login. Se escolher criação, o agente tentará o cadastro no alvo autorizado; verificações como e-mail ou CAPTCHA podem exigir intervenção.</p>
+                <p className="text-muted-foreground text-xs">
+                  Deixe as duas como “Sem conta” para testar sem login. Se escolher criação, o agente tentará o cadastro
+                  no alvo autorizado; verificações como e-mail ou CAPTCHA podem exigir intervenção.
+                </p>
               </div>
               {(["A", "B"] as const).map((slot) => {
                 const account = testAccounts[slot];
-                const update = (patch: Partial<typeof account>) => setTestAccounts((current) => ({ ...current, [slot]: { ...current[slot], ...patch } }));
+                const update = (patch: Partial<typeof account>) =>
+                  setTestAccounts((current) => ({ ...current, [slot]: { ...current[slot], ...patch } }));
                 return (
                   <div key={slot} className="grid gap-2 rounded-md border p-3">
                     <Label htmlFor={`test-account-${slot}`}>Conta {slot}</Label>
-                    <select id={`test-account-${slot}`} className="bg-background rounded-md border px-3 py-2 text-sm" value={account.mode} onChange={(event) => update({ mode: event.target.value as typeof account.mode })}>
+                    <select
+                      id={`test-account-${slot}`}
+                      className="bg-background rounded-md border px-3 py-2 text-sm"
+                      value={account.mode}
+                      onChange={(event) => update({ mode: event.target.value as typeof account.mode })}
+                    >
                       <option value="none">Sem conta</option>
                       <option value="existing">Usar conta própria existente</option>
                       <option value="create">Tentar criar conta de teste</option>
                     </select>
                     {account.mode !== "none" && (
                       <div className="grid gap-2">
-                        <Input aria-label={`Usuário ou e-mail da conta ${slot}`} autoComplete="off" placeholder="Usuário ou e-mail" value={account.username} onChange={(event) => update({ username: event.target.value })} />
-                        <Input aria-label={`Senha da conta ${slot}`} type="password" autoComplete="new-password" placeholder={account.mode === "create" ? "Senha (vazia = gerar automaticamente)" : "Senha"} value={account.password} onChange={(event) => update({ password: event.target.value })} />
+                        <Input
+                          aria-label={`Usuário ou e-mail da conta ${slot}`}
+                          autoComplete="off"
+                          placeholder="Usuário ou e-mail"
+                          value={account.username}
+                          onChange={(event) => update({ username: event.target.value })}
+                        />
+                        <Input
+                          aria-label={`Senha da conta ${slot}`}
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={account.mode === "create" ? "Senha (vazia = gerar automaticamente)" : "Senha"}
+                          value={account.password}
+                          onChange={(event) => update({ password: event.target.value })}
+                        />
                         <div className="grid gap-2 sm:grid-cols-2">
-                          <Input aria-label={`Papel da conta ${slot}`} placeholder="Papel (opcional)" value={account.role_name} onChange={(event) => update({ role_name: event.target.value })} />
-                          <Input aria-label={`Organização da conta ${slot}`} placeholder="Organização (opcional)" value={account.organization} onChange={(event) => update({ organization: event.target.value })} />
+                          <Input
+                            aria-label={`Papel da conta ${slot}`}
+                            placeholder="Papel (opcional)"
+                            value={account.role_name}
+                            onChange={(event) => update({ role_name: event.target.value })}
+                          />
+                          <Input
+                            aria-label={`Organização da conta ${slot}`}
+                            placeholder="Organização (opcional)"
+                            value={account.organization}
+                            onChange={(event) => update({ organization: event.target.value })}
+                          />
                         </div>
                       </div>
                     )}
@@ -4168,7 +4374,10 @@ function CreateTaskSheet({
                     />
                     Encerramento manual da tarefa
                   </label>
-                  <p className="text-muted-foreground text-xs">Use em pesquisas abertas, como encontrar o máximo possível de falhas. As metas comprovadas não encerrarão a tarefa automaticamente.</p>
+                  <p className="text-muted-foreground text-xs">
+                    Use em pesquisas abertas, como encontrar o máximo possível de falhas. As metas comprovadas não
+                    encerrarão a tarefa automaticamente.
+                  </p>
                 </div>
               </CollapsibleContent>
             </Collapsible>

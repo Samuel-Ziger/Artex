@@ -6,6 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
+import type { TaskCategoryPreset } from "@/lib/task-category-presets";
 import type {
   AssetInterceptRuleInput,
   Company,
@@ -93,6 +94,7 @@ export type CreateTaskSheetAction =
   | RequestAction<CreateTaskRequest>
   | { type: "openChanged"; open: boolean }
   | { type: "formFieldChanged"; patch: Partial<CreateTaskForm> }
+  | { type: "categorySelected"; categoryID?: number; preset: TaskCategoryPreset | null }
   | { type: "templateApplied"; template: CreateTaskTemplate }
   | { type: "credentialAdded" }
   | { type: "credentialChanged"; index: number; patch: Partial<TaskCredentialInput> }
@@ -159,6 +161,15 @@ export function createTaskSheetReducer(
       }
       return { ...state, form: next };
     }
+    case "categorySelected":
+      return withForm(state, {
+        categoryID: action.categoryID,
+        ...(action.preset && {
+          description: action.preset.description,
+          goal: action.preset.goal,
+          selectedTemplateID: null,
+        }),
+      });
     case "templateApplied":
       // A template replaces the description, so the uploaded-files note no longer applies.
       return { ...withForm(state, action.template), upload: { ...state.upload, count: 0 } };

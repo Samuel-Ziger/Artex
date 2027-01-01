@@ -31,12 +31,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/skill"
 	"github.com/BaaRai/NeuroArtex/agent"
 	"github.com/BaaRai/NeuroArtex/db"
 	"github.com/BaaRai/NeuroArtex/intercept"
 	"github.com/BaaRai/NeuroArtex/notify"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/skill"
 	"gopkg.in/yaml.v3"
 )
 
@@ -2528,8 +2528,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Streaming = true
 		p.MaxTokens = 0
 		p.SessionHeaderKey = ""
-		if p.Format == "codex-cli" && p.ReasoningEffort == "" {
-			p.ReasoningEffort = "ultra"
+		if p.Format == "codex-cli" {
+			// Persist the highest supported effort when the operator leaves it
+			// automatic. Luna uses Max; Sol and Terra can use Ultra.
+			effort, err := agent.ResolveCodexCLIDaybreakEffort(p.Model, p.ReasoningEffort)
+			if err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+			p.ReasoningEffort = effort
 		}
 	}
 	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
@@ -3237,11 +3244,24 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "codex-cli" {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"gpt-6-sol", "gpt-5.6-sol"}})
+		models, err := agent.CodexCLIDaybreakModels()
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		ids := make([]string, 0, len(models))
+		for _, model := range models {
+			ids = append(ids, model.ID)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "models": ids})
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "claude-cli" {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"claude-mythos-5-2", "claude-mythos-5-1", "claude-opus-5", "claude-sonnet-5"}})
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{
+			"claude-mythos-5-2", "claude-mythos-5-1",
+			"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+			"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5",
+		}})
 		return
 	}
 	if strings.TrimSpace(req.Provider) == "chatgpt-plan" {

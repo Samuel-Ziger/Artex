@@ -29,12 +29,21 @@ Método de trabalho:
   goal: `Avaliar sistematicamente os alvos autorizados, comprovar os riscos exploráveis dentro das regras do trabalho e entregar um relatório técnico reproduzível. Cada achado deve conter ativo, pré-condições, passos mínimos, evidência do efeito, impacto, severidade justificada e recomendação. Separar resultados confirmados de hipóteses e registrar a cobertura e os pontos não testados.`,
 };
 
-export function taskCategoryPreset(name?: string): TaskCategoryPreset | null {
+function normalizedCategoryName(name?: string): string {
   const key = (name ?? "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
+  return key;
+}
+
+export function isBugBountyCategory(name?: string): boolean {
+  return normalizedCategoryName(name) === "bugbounty";
+}
+
+export function taskCategoryPreset(name?: string): TaskCategoryPreset | null {
+  const key = normalizedCategoryName(name);
   if (key === "bugbounty") return bugBounty;
   if (["pentest", "pentesr", "testedeintrusao"].includes(key)) return pentest;
   return null;

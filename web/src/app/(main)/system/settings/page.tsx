@@ -63,6 +63,7 @@ function rich(s: string): React.ReactNode[] {
 
 export default function SystemSettingsPage() {
   const [state, dispatch] = React.useReducer(systemSettingsPageReducer, initialSystemSettingsPageState);
+  const [bugBountyUsernameInput, setBugBountyUsernameInput] = React.useState("");
   const {
     switches,
     webSearch: webSearchState,
@@ -89,6 +90,7 @@ export default function SystemSettingsPage() {
     if (!loaded || !s || !reseed.current) return;
     reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
+    setBugBountyUsernameInput(s.bug_bounty_username ?? "");
   }, [loaded, settingsQuery.data]);
 
   // Routing status and the active pool entry are read from the shared settings
@@ -118,6 +120,16 @@ export default function SystemSettingsPage() {
     return s;
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
+
+  const bugBountyUsernameSave = useMutation({
+    mutationFn: () => api.setSettings({ bug_bounty_username: bugBountyUsernameInput.trim() }),
+    onSuccess: (s) => {
+      apply(s);
+      setBugBountyUsernameInput(s.bug_bounty_username ?? "");
+      toast.success("Username padrão de Bug Bounty salvo");
+    },
+    onError: saveFailed,
+  });
 
   const workersSave = useMutation({
     mutationFn: (n: number) => api.setSettings({ workers: n }),
@@ -419,6 +431,39 @@ export default function SystemSettingsPage() {
           balance-fill by content height. Card spacing uses mb rather than gap — in a multi-column layout
           column-gap only covers the gaps between columns; row spacing must come from the children. */}
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="text-base">Identificação em Bug Bounty</CardTitle>
+            <CardDescription>
+              Username padrão para tarefas de Bug Bounty. Cada programa pode exigir um cabeçalho diferente; configure o
+              nome e o valor ao criar a tarefa.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Label htmlFor="bug-bounty-username-global">Username padrão</Label>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="bug-bounty-username-global"
+                className="min-w-48 flex-1"
+                autoComplete="off"
+                placeholder="Seu username no programa"
+                value={bugBountyUsernameInput}
+                disabled={!loaded || bugBountyUsernameSave.isPending}
+                onChange={(event) => setBugBountyUsernameInput(event.target.value)}
+              />
+              <Button
+                type="button"
+                disabled={!loaded || bugBountyUsernameSave.isPending}
+                onClick={() => bugBountyUsernameSave.mutate()}
+              >
+                Salvar
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              Você pode substituir ou desativar esse username em cada tarefa.
+            </p>
+          </CardContent>
+        </Card>
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

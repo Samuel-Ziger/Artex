@@ -26,12 +26,12 @@ func TestGoalGateCheck(t *testing.T) {
 		if name == "targetless short+:url" {
 			continue
 		}
-		if err := goalGateCheck(g); err != nil {
+		if err := goalGateCheck(g, nil); err != nil {
 			t.Errorf("%s: unexpected error: %v", name, err)
 		}
 	}
 	for name, g := range bad {
-		if err := goalGateCheck(g); err == nil {
+		if err := goalGateCheck(g, nil); err == nil {
 			t.Errorf("%s: expected error, got none", name)
 		}
 	}
@@ -45,8 +45,21 @@ func TestGoalGateCheckCountsCharactersNotBytes(t *testing.T) {
 	if runes := utf8.RuneCountInString(goal); runes >= goalMinLen {
 		t.Fatalf("test goal must be shorter than %d characters, got %d", goalMinLen, runes)
 	}
-	if err := goalGateCheck(goal); err == nil {
+	if err := goalGateCheck(goal, nil); err == nil {
 		t.Errorf("expected the length floor to reject a %d-character goal (floor is %d characters), got no error",
 			utf8.RuneCountInString(goal), goalMinLen)
+	}
+}
+
+func TestGoalGateCheckUsesValidatedScope(t *testing.T) {
+	goal := strings.Repeat("Avaliar fluxos autorizados, registrar o estado antes e depois e confirmar efeitos reproduzíveis. ", 2)
+	if err := goalGateCheck(goal, []string{"example.org"}); err != nil {
+		t.Fatalf("validated scope should identify the target: %v", err)
+	}
+	if err := goalGateCheck(goal, nil); err == nil || !strings.Contains(err.Error(), "Alvos no escopo") {
+		t.Fatalf("task without a goal or scope target should be rejected in Portuguese, got %v", err)
+	}
+	if err := goalGateCheck("Verificar o alvo", []string{"example.org"}); err == nil || !strings.Contains(err.Error(), "80 caracteres") {
+		t.Fatalf("scope must not bypass the objective length requirement, got %v", err)
 	}
 }

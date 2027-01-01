@@ -1,37 +1,25 @@
 # Rotas de LLM dos agentes
 
-Configuração aplicada ao ARTEX em 28/12/2026. A ordem é principal → reserva 1 → reserva 2. A execução paralela permanece desligada.
+Configuração aplicada ao banco desta instalação em 01/01/2027. Os 48 agentes ativos têm uma LLM principal e duas reservas ordenadas. A execução paralela continua desligada. As seis tarefas existentes permanecem pausadas.
 
-A troca automática só ocorre em falhas técnicas ou de cota antes de uma saída ou ação de ferramenta. Recusas de segurança não acionam outra LLM. A reserva GPT-6.2 Sol API pode gerar cobrança quando utilizada.
-
-| Agente | Função | Principal | Reserva 1 | Reserva 2 |
+| Principal | Esforço | Agentes | Reserva 1 | Reserva 2 |
 |---|---|---|---|---|
-| `auto` | Operação da plataforma | Claude Sonnet 5 | Claude Opus 5 | GPT-6 Sol OAuth (max) |
-| `diff_historico_js` | Comparação histórica de JS | Sol Daybreak Ultra | Claude Mythos 5.1 | Claude Opus 5 |
-| `inteligencia_cves` | Correlação de versões e boletins | Claude Mythos 5.2 | Sol Daybreak Ultra | Claude Opus 5 |
-| `js_apis` | Testes de JS e APIs | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `logica_negocio` | Fluxos e estados de negócio | Sol Daybreak Ultra | Claude Mythos 5.2 | Claude Opus 5 |
-| `owasp_a01` | Controle de acesso | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a02` | Configuração | Sol Daybreak Ultra | Claude Sonnet 5 | GPT-6.2 Sol API |
-| `owasp_a03` | Cadeia de suprimentos | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a04` | Criptografia | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a05` | Injeção | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a07` | Autenticação | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a08` | Integridade | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `owasp_a09` | Logs e alertas | Sol Daybreak Ultra | Claude Sonnet 5 | GPT-6.2 Sol API |
-| `owasp_a10` | Condições excepcionais | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `pentest` | Teste ofensivo independente | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `pesquisa_interna` | Consulta ao RAG | Claude Sonnet 5 | Sol Daybreak Ultra | Claude Opus 5 |
-| `recon_versoes` | Produto e revisão de pacote | Claude Mythos 5.2 | Sol Daybreak Ultra | Claude Mythos 5.1 |
-| `reporter` | Redação de relatório | Claude Opus 5 | Claude Sonnet 5 | GPT-6 Sol OAuth (max) |
-| `retester` | Reprodução de achados | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `steroids` | Execução de ferramentas HexStrike | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
-| `validador_independente` | Reprodução independente | Sol Daybreak Ultra | Claude Opus 5 | GPT-6.2 Sol API |
-| `goals` | Decomposição de objetivos | Claude Sonnet 5 | Sol Daybreak Ultra | Claude Opus 5 |
-| `mainagent` | Coordenação e conversa da tarefa | Sol Daybreak Ultra | Claude Opus 5 | GPT-6.2 Sol API |
-| `planner` | Planejamento da exploração | Sol Daybreak Ultra | Claude Opus 5 | GPT-6.2 Sol API |
-| `worker` | Execução da intenção | Sol Daybreak Ultra | Claude Mythos 5.2 | GPT-6.2 Sol API |
+| Codex Sol 6 Daybreak | ultra | `owasp_a05`, `pentest`, `rce`, `validador_independente` | Claude Mythos 5.2 | Codex Terra 5.6 |
+| Codex Sol 5.6 Daybreak | ultra | `path_traversal`, `redes`, `retester`, `sqli` | Claude Opus 5.5 | Codex Luna 6 |
+| Codex Terra 5.6 Daybreak | ultra | `auto`, `aws`, `dotnet`, `owasp_a02`, `owasp_a03`, `owasp_a10`, `planner`, `steroids`, `worker` | Claude Sonnet 5.5 | Codex Luna 6 |
+| Codex Luna 6 Daybreak | max | `cache_cdn`, `cvss`, `diff_historico_js`, `dns_takeover`, `goals`, `inteligencia_cves` | Claude Sonnet 5.5 | Codex Terra 5.6 |
+| Codex Luna 5.6 Daybreak | max | `exposicao_pii`, `negocio_publico`, `owasp_a09`, `pesquisa_interna`, `recon_versoes` | Claude Sonnet 5 | Codex Terra 5.6 |
+| Claude Mythos 5.2 Cyber | max | `concorrencia_idempotencia`, `logica_negocio`, `owasp_a01`, `owasp_a07`, `webhooks_integracoes` | Codex Sol 6 | Claude Opus 5.5 |
+| Claude Mythos 5.1 Cyber | max | `ad_privilegios`, `cloud_iam`, `oracle`, `owasp_a08` | Codex Sol 5.6 | Claude Mythos 5.2 |
+| Claude Opus 5.6 Cyber | max | `mainagent`, `revisor_gravidade` | Codex Terra 5.6 | Claude Opus 5.5 |
+| Claude Opus 5.5 Cyber | max | `reporter` | Codex Terra 5.6 | Claude Opus 5 |
+| Claude Opus 5 Cyber | max | `governanca` | Codex Terra 5.6 | Claude Opus 5.5 |
+| Claude Sonnet 5.6 Cyber | max | `js_apis`, `supabase`, `websocket_sse` | Codex Terra 5.6 | Claude Sonnet 5.5 |
+| Claude Sonnet 5.5 Cyber | max | `firebase_baas`, `mobile_api` | Codex Luna 6 | Claude Sonnet 5.6 |
+| Claude Sonnet 5 Cyber | max | `owasp_a04`, `upload_processamento` | Codex Luna 5.6 | Claude Sonnet 5.5 |
 
-Os perfis Claude Code 5.1, 5.2, Opus e Sonnet têm acesso cyber informado pelo usuário e responderam a um teste simples de acesso nesta instalação. O perfil GPT-6.2 Sol API respondeu à chamada de teste. Os modelos foram distribuídos por função e pela preferência de usar Daybreak nas ações ofensivas; isso não substitui medições de qualidade em tarefas reais.
+O ARTEX troca para uma reserva em falhas técnicas ou de cota antes de executar uma ferramenta. Recusas de segurança não acionam troca automática. Os cinco modelos Codex estão marcados como disponíveis para Daybreak Blue no catálogo local. O Claude CLI mostrou Opus/Sonnet 5.5 e 5.6; Opus 5.5 e Sonnet 5.5 já tinham uso registrado, e Opus 5.6 e Sonnet 5.6 responderam a uma chamada curta com esforço `max` nesta instalação em 01/01/2027.
 
-Referências: [Daybreak no Codex CLI](https://help.openai.com/en/articles/20001607-using-daybreak-in-codex-cli) e [visão geral dos modelos Claude](https://platform.claude.com/docs/en/models/overview).
+Todos os modelos Codex compartilham a cota da mesma conta Codex; todos os Claude compartilham a cota da mesma conta Claude. A distribuição entre modelos não amplia essas cotas.
+
+Referências: [Daybreak](https://developers.openai.com/api/docs/guides/daybreak), [Cyber Verification Program](https://support.claude.com/en/articles/14604842-cyber-verification-program) e [esforço do Claude](https://platform.claude.com/docs/en/build-with-claude/effort).

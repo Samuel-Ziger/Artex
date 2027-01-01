@@ -1245,6 +1245,7 @@ export interface TrafficHost {
 
 // ---- App settings (runtime toggles) ----
 export interface Settings {
+  bug_bounty_username?: string; // username padrão para identificação em programas de Bug Bounty
   traffic_capture: boolean;
   // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
   // ("skipped": there is no browser row). The flag is saved either way.

@@ -85,11 +85,52 @@ fi
 	}
 }
 
-func TestCodexCLIProviderRestrictsDaybreakToSol(t *testing.T) {
-	for _, model := range []string{"gpt-4o", "gpt-6", ""} {
-		_, err := newCodexCLIProvider(Config{CodexCLI: true, Model: model})
-		if err == nil || !strings.Contains(err.Error(), "Sol") {
-			t.Errorf("model %q should be rejected before starting CLI: %v", model, err)
+func TestCodexCLIProviderUsesAvailableDaybreakModelsAndHighestEffort(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("CODEX_HOME", cacheDir)
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_CODEX_BIN", bin)
+	cache := `{"models":[
+		{"slug":"gpt-6-sol","visibility":"list","available_access_programs":{"cyber":["standard","daybreak_blue"],"daybreak_availability":"available"},"supported_reasoning_levels":[{"effort":"low"},{"effort":"max"},{"effort":"ultra"}]},
+		{"slug":"gpt-6-luna","visibility":"list","available_access_programs":{"cyber":["standard","daybreak_blue"],"daybreak_availability":"available"},"supported_reasoning_levels":[{"effort":"low"},{"effort":"max"}]},
+		{"slug":"gpt-5.6-terra","visibility":"list","available_access_programs":{"cyber":["daybreak_blue"],"daybreak_availability":"available"},"supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"}]},
+		{"slug":"gpt-reserve","visibility":"hide","available_access_programs":{"cyber":["daybreak_blue"],"daybreak_availability":"available"},"supported_reasoning_levels":[{"effort":"max"}]},
+		{"slug":"gpt-6.2-sol","visibility":"list","available_access_programs":{"cyber":["standard"],"daybreak_availability":"unavailable_for_model"},"supported_reasoning_levels":[{"effort":"max"}]}
+	]}`
+	if err := os.WriteFile(filepath.Join(cacheDir, "models_cache.json"), []byte(cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+	models, err := CodexCLIDaybreakModels()
+	if err != nil || len(models) != 3 {
+		t.Fatalf("models=%+v, err=%v", models, err)
+	}
+	for _, tc := range []struct{ model, max string }{
+		{"gpt-6-sol", "ultra"}, {"gpt-6-luna", "max"}, {"gpt-5.6-terra", "ultra"},
+	} {
+		provider, err := newCodexCLIProvider(Config{CodexCLI: true, Model: tc.model})
+		if err != nil || provider.(*codexCLIProvider).effort != tc.max {
+			t.Errorf("model %q provider=%+v, err=%v; want effort %q", tc.model, provider, err, tc.max)
 		}
+	}
+	for _, tc := range []struct{ model, effort string }{
+		{"gpt-6-luna", "ultra"}, {"gpt-reserve", "max"}, {"gpt-6.2-sol", "max"}, {"gpt-4o", "max"},
+	} {
+		if _, err := newCodexCLIProvider(Config{CodexCLI: true, Model: tc.model, ReasoningEffort: tc.effort}); err == nil {
+			t.Errorf("accepted unavailable model/effort %q/%q", tc.model, tc.effort)
+		}
+	}
+	if effort, err := ResolveCodexCLIDaybreakEffort("gpt-6-luna", "high"); err == nil || effort != "" {
+		t.Errorf("accepted effort not listed for Luna: effort=%q err=%v", effort, err)
+	}
+}
+
+func TestCodexCLIProviderFailsClosedWithoutModelCatalog(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	_, err := newCodexCLIProvider(Config{CodexCLI: true, Model: "gpt-6-sol"})
+	if err == nil || !strings.Contains(err.Error(), "catálogo") {
+		t.Fatalf("missing catalog must fail before CLI launch: %v", err)
 	}
 }
