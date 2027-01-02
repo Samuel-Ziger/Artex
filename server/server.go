@@ -2506,6 +2506,10 @@ type createTaskReq struct {
 	// Optional Bug Bounty identification: resolve {username} only for that category.
 	BugBountyUsernameMode string `json:"bug_bounty_username_mode,omitempty"`
 	BugBountyUsername     string `json:"bug_bounty_username,omitempty"`
+	// ReportPlatform: plataforma do programa (hackerone/bugcrowd/intigriti), escolhida na criação (bug bounty); vira o formato padrão de export dos achados. Vazio = genérico.
+	ReportPlatform string `json:"report_platform,omitempty"`
+	// ScopeIncludeSubdomains: quando true, cada alvo apex do escopo passa a valer como *.dominio (inclui subdomínios e APIs em subdomínio no teste). Omitido/false = host exato (padrão atual).
+	ScopeIncludeSubdomains bool `json:"scope_include_subdomains,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2603,12 +2607,26 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CompanyIDs = companyIDs
+	req.ReportPlatform = strings.ToLower(strings.TrimSpace(req.ReportPlatform))
+	switch req.ReportPlatform {
+	case "", "hackerone", "bugcrowd", "intigriti":
+	default:
+		writeErr(w, 400, "report_platform inválido (use hackerone, bugcrowd, intigriti ou vazio)")
+		return
+	}
 	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
-	engagement, interceptRules, description, restrictions, err := prepareTaskEngagement(req.Description, req.ScopeTargets, req.ExcludedTargets, req.ScopeRestrictions, interceptRules, req.TargetGate)
+	scopeTargets := req.ScopeTargets
+	if req.ScopeIncludeSubdomains {
+		// Operador NÃO marcou "somente domínio": alvos apex (example.com) viram
+		// *.example.com, para a regra de allow virar domain_suffix (apex + todos os
+		// subdomínios, incluindo APIs em subdomínio) em vez de exact_domain (só o host).
+		scopeTargets = db.ExpandApexTargetsForSubdomains(scopeTargets)
+	}
+	engagement, interceptRules, description, restrictions, err := prepareTaskEngagement(req.Description, scopeTargets, req.ExcludedTargets, req.ScopeRestrictions, interceptRules, req.TargetGate)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -2679,6 +2697,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
 		CoverageRiskClasses: req.CoverageRiskClasses,
+		ReportPlatform:      req.ReportPlatform,
 		InterceptRules:      interceptRules,
 		Credentials:         credentials,
 		CompletionMode:      req.CompletionMode,

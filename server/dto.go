@@ -47,6 +47,7 @@ type TaskDTO struct {
 	ScopeTargets        []string           `json:"scope_targets"`
 	ExcludedTargets     []string           `json:"excluded_targets"`
 	ScopeRestrictions   string             `json:"scope_restrictions"`
+	ReportPlatform      string             `json:"report_platform"`
 	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
 	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
 	Status              string             `json:"status"`                   // created | running | paused | done | failed
@@ -171,6 +172,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		ScopeTargets:        append([]string{}, t.ScopeTargets...),
 		ExcludedTargets:     append([]string{}, t.ExcludedTargets...),
 		ScopeRestrictions:   t.ScopeRestrictions,
+		ReportPlatform:      t.ReportPlatform,
 		Status:              status,
 		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
 		CreatedUnix:         t.CreatedAt,

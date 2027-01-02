@@ -3497,6 +3497,11 @@ function CreateTaskSheet({
   const [scopeTargetsText, setScopeTargetsText] = React.useState("");
   const [excludedTargetsText, setExcludedTargetsText] = React.useState("");
   const [scopeRestrictions, setScopeRestrictions] = React.useState("");
+  // F2: "somente domínio" — desmarcado (padrão) inclui subdomínios (apex -> *.apex). F3: hosts relacionados extras.
+  const [domainOnly, setDomainOnly] = React.useState(false);
+  const [relatedTargetsText, setRelatedTargetsText] = React.useState("");
+  // F1: plataforma do relatório (só bug bounty); formato padrão de export dos achados desta tarefa.
+  const [reportPlatform, setReportPlatform] = React.useState("");
   const [completionMode, setCompletionMode] = React.useState<"automatic" | "manual">("automatic");
   const [testAccounts, setTestAccounts] = React.useState<
     Record<
@@ -3662,10 +3667,15 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
-    const scopeTargets = scopeTargetsText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+    // Alvos autorizados + APIs/subdomínios relacionados (F3) entram juntos no escopo, deduplicados.
+    const scopeTargets = [
+      ...new Set(
+        [scopeTargetsText, relatedTargetsText]
+          .flatMap((text) => text.split(/\r?\n/))
+          .map((line) => line.trim())
+          .filter(Boolean),
+      ),
+    ];
     const excludedTargets = excludedTargetsText
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -3766,6 +3776,8 @@ function CreateTaskSheet({
         bugBountyUsernameMode: isBugBounty ? bugBountyUsernameMode : undefined,
         bugBountyUsername: isBugBounty && bugBountyUsernameMode === "custom" ? bugBountyUsername.trim() : undefined,
         requiredHeaders: isBugBounty ? headerMap : undefined,
+        reportPlatform: isBugBounty ? reportPlatform || undefined : undefined,
+        scopeIncludeSubdomains: !domainOnly,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3784,6 +3796,9 @@ function CreateTaskSheet({
       setScopeTargetsText("");
       setExcludedTargetsText("");
       setScopeRestrictions("");
+      setDomainOnly(false);
+      setRelatedTargetsText("");
+      setReportPlatform("");
       setImportText("");
       setImportNote("");
       setTestAccounts({
@@ -3955,6 +3970,32 @@ function CreateTaskSheet({
               </p>
             </div>
             <div className="grid gap-2">
+              <label htmlFor="domain-only" className="flex items-center gap-2 text-sm">
+                <Checkbox id="domain-only" checked={domainOnly} onCheckedChange={(v) => setDomainOnly(!!v)} />
+                Somente o domínio exato (não testar subdomínios)
+              </label>
+              <p className="text-muted-foreground text-xs">
+                Desmarcado (padrão): cada domínio apex vira *.domínio, então subdomínios e APIs em subdomínio (ex.:
+                api.exemplo.com) entram no escopo. Marque para restringir ao host exato digitado. Não afeta alvos já
+                escritos como *.domínio, IP ou CIDR. Assets novos ainda passam pela aprovação do gate.
+              </p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="related-targets">APIs e subdomínios relacionados</Label>
+              <Textarea
+                id="related-targets"
+                className="min-h-20 font-mono text-sm"
+                placeholder={"api.example.com\nauth.example.com\nstaging.example.com"}
+                value={relatedTargetsText}
+                onChange={(e) => setRelatedTargetsText(e.target.value)}
+              />
+              <p className="text-muted-foreground text-xs">
+                Um host por linha. Entram no escopo como alvos autorizados (regra de liberação exata + asset semeado),
+                para o Artex testar a API/subdomínio mesmo sem descobrir por crawling. Use para os hosts relacionados
+                que você já conhece.
+              </p>
+            </div>
+            <div className="grid gap-2">
               <Label htmlFor="excluded-targets">Alvos fora de escopo</Label>
               <Textarea
                 id="excluded-targets"
@@ -3979,6 +4020,23 @@ function CreateTaskSheet({
             </div>
             {isBugBounty && (
               <div className="grid gap-4 rounded-md border p-4">
+                <div className="grid gap-2">
+                  <Label htmlFor="report-platform">Plataforma do relatório</Label>
+                  <NativeSelect
+                    id="report-platform"
+                    value={reportPlatform}
+                    onChange={(event) => setReportPlatform(event.target.value)}
+                  >
+                    <NativeSelectOption value="">Genérico (Markdown padrão)</NativeSelectOption>
+                    <NativeSelectOption value="hackerone">HackerOne</NativeSelectOption>
+                    <NativeSelectOption value="bugcrowd">Bugcrowd</NativeSelectOption>
+                    <NativeSelectOption value="intigriti">Intigriti</NativeSelectOption>
+                  </NativeSelect>
+                  <p className="text-muted-foreground text-xs">
+                    Define o formato padrão do relatório desta tarefa. Ao exportar os achados filtrados por esta
+                    tarefa, o formato já vem selecionado na versão da plataforma escolhida.
+                  </p>
+                </div>
                 <div>
                   <p className="text-sm font-medium">Identificação no programa de Bug Bounty</p>
                   <p className="text-muted-foreground text-xs">

@@ -49,6 +49,7 @@ type Task struct {
 	ScopeTargets      []string `json:"scope_targets"`
 	ExcludedTargets   []string `json:"excluded_targets"`
 	ScopeRestrictions string   `json:"scope_restrictions"`
+	ReportPlatform    string   `json:"report_platform"`
 	CreatedAt         int64    `json:"created_at"`
 	CompletedAt       int64    `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
 	Paused            bool     `json:"paused"`
@@ -1414,7 +1415,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
-		ScopeTargets: append([]string(nil), pt.ScopeTargets...), ExcludedTargets: append([]string(nil), pt.ExcludedTargets...), ScopeRestrictions: pt.ScopeRestrictions,
+		ScopeTargets: append([]string(nil), pt.ScopeTargets...), ExcludedTargets: append([]string(nil), pt.ExcludedTargets...), ScopeRestrictions: pt.ScopeRestrictions, ReportPlatform: pt.ReportPlatform,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,

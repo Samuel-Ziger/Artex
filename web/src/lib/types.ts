@@ -18,6 +18,7 @@ export interface Task {
   scope_targets?: string[];
   excluded_targets?: string[];
   scope_restrictions?: string;
+  report_platform?: string; // bug-bounty report platform chosen at creation (hackerone/bugcrowd/intigriti); "" = generic
   goal_truncated?: boolean; // task list only: goal is an excerpt ending in "…"; api.task has the full text
   goal_hash?: string; // with goal_truncated: identifies the full goal
   status: TaskStatus;

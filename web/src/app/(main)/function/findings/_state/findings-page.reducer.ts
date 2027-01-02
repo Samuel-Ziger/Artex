@@ -141,7 +141,7 @@ export type FindingsPageAction =
   | { type: "groupPageChanged"; key: string; page: number; pageSize: number }
   | { type: "findingDeleted"; findingId: string; rowKey: string }
   | { type: "selectionToggled"; ids: string[]; checked: boolean }
-  | { type: "exportOpened" }
+  | { type: "exportOpened"; platformDefault?: string }
   | { type: "exportDialogChanged"; patch: Partial<ExportDialogState> }
   | { type: "deepenOpened"; finding: Finding }
   | { type: "deepenClosed" }
@@ -277,15 +277,22 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
         selectionReducer(state.selection, { type: "selection/changed", ids: action.ids, selected: action.checked }),
       );
     // Default the scope to "Selected" if any rows are checked, else "Current filter".
-    case "exportOpened":
+    case "exportOpened": {
+      // A bug-bounty task carries a report platform; when the findings are filtered to
+      // that task, default the export format to it so the report is already platform-shaped.
+      const p = action.platformDefault;
+      const format: ExportFormat =
+        p === "hackerone" || p === "bugcrowd" || p === "intigriti" ? p : state.exportDialog.format;
       return {
         ...state,
         exportDialog: {
           ...state.exportDialog,
           open: true,
           scope: state.selection.size > 0 ? "selected" : "filtered",
+          format,
         },
       };
+    }
     case "exportDialogChanged":
       return setSlice(state, "exportDialog", mergePatch(state.exportDialog, action.patch));
     case "deepenOpened":

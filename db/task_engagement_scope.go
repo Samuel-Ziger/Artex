@@ -140,6 +140,33 @@ func parseEngagementTarget(raw string) (TaskScope, TaskInterceptRuleInput, strin
 	}
 }
 
+// ExpandApexTargetsForSubdomains rewrites each bare apex-domain target (e.g.
+// "example.com") to its subdomain-inclusive form ("*.example.com"), so the
+// engagement allow rule becomes domain_suffix (host + all subdomains) instead of
+// exact_domain (only the exact host). Targets that are already wildcards,
+// subdomains, IPs, CIDRs or unparseable are returned unchanged — a wildcard is
+// only valid on a registrable apex. Used when the operator opts OUT of "domain
+// only" at task creation; the default (domain only) leaves apex targets exact,
+// preserving current behavior.
+func ExpandApexTargetsForSubdomains(targets []string) []string {
+	out := make([]string, len(targets))
+	for i, raw := range targets {
+		out[i] = raw
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "*.") {
+			continue
+		}
+		scope, rule, _, err := parseEngagementTarget(line)
+		if err != nil {
+			continue
+		}
+		if scope.Kind == "root_domain" && rule.Kind == "exact_domain" && scope.Domain != "" {
+			out[i] = "*." + scope.Domain
+		}
+	}
+	return out
+}
+
 func insertTaskInitialScopes(d *DB, tx *sql.Tx, taskID int64, scopes []TaskScope) error {
 	if len(scopes) == 0 {
 		return nil

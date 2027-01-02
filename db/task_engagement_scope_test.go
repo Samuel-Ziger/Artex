@@ -79,3 +79,59 @@ func TestEngagementAllowRulesDoNotExpandDomainScope(t *testing.T) {
 		t.Fatal("service root-domain metadata widened exact-host allow rule")
 	}
 }
+
+func TestExpandApexTargetsForSubdomains(t *testing.T) {
+	in := []string{
+		"example.com",         // apex -> widened to *.example.com
+		"https://example.com", // apex with scheme -> widened (scheme dropped)
+		"api.example.com",     // subdomain -> unchanged (stays exact)
+		"*.example.com",       // already a wildcard -> unchanged
+		"192.0.2.10",          // IP -> unchanged
+		"198.51.100.0/24",     // CIDR -> unchanged
+		"",                    // empty -> unchanged
+		"not a domain",        // unparseable -> unchanged
+	}
+	want := []string{"*.example.com", "*.example.com", "api.example.com", "*.example.com", "192.0.2.10", "198.51.100.0/24", "", "not a domain"}
+	got := ExpandApexTargetsForSubdomains(in)
+	if len(got) != len(want) {
+		t.Fatalf("length changed: got %d %+v, want %d", len(got), got, len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("index %d (%q): got %q, want %q", i, in[i], got[i], want[i])
+		}
+	}
+}
+
+// TestExpandApexFixesUntestedSubdomainAPI reproduces Samuel's exact bug: an apex
+// typed as a scope target becomes an exact_domain allow rule, so an API on a
+// subdomain (api.example.com) is never in scope. Opting out of "somente domínio"
+// widens the apex to a domain_suffix rule, which admits the subdomain API.
+func TestExpandApexFixesUntestedSubdomainAPI(t *testing.T) {
+	allowRules := func(targets []string) []AssetInterceptRule {
+		prepared, err := PrepareEngagementScope(targets, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := make([]AssetInterceptRule, 0, len(prepared.Rules))
+		for _, r := range prepared.Rules {
+			rules = append(rules, AssetInterceptRule{Enabled: r.Enabled, Kind: r.Kind, Pattern: r.Pattern})
+		}
+		return rules
+	}
+	apiAllowed := func(rules []AssetInterceptRule) bool {
+		return EvaluateAssetGate(nil, rules, []string{"api.example.com"}, nil, nil).Allowed
+	}
+	// Domain-only (default): apex stays exact, API subdomain blocked — the bug.
+	if apiAllowed(allowRules([]string{"example.com"})) {
+		t.Fatal("baseline: api.example.com unexpectedly allowed by an exact apex rule")
+	}
+	// Include subdomains: apex widened, API subdomain now in scope — the fix.
+	widened := ExpandApexTargetsForSubdomains([]string{"example.com"})
+	if len(widened) != 1 || widened[0] != "*.example.com" {
+		t.Fatalf("apex not widened: %+v", widened)
+	}
+	if !apiAllowed(allowRules(widened)) {
+		t.Fatal("fix: api.example.com still blocked after widening apex to *.example.com")
+	}
+}

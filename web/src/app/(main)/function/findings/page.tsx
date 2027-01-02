@@ -425,6 +425,15 @@ export default function FindingsPage() {
     dispatch({ type: "selectionToggled", ids, checked });
   }, []);
 
+  // When the findings view is filtered to one task, default the export format to that
+  // task's chosen report platform (bug bounty), so the report comes out already shaped.
+  const exportTaskPlatform = useQuery({
+    queryKey: ["task", task],
+    queryFn: () => api.task(task),
+    // task is a filter sentinel by default ("all") or "__unassigned__"; only fetch for a real task id.
+    enabled: !!task && task !== "all" && task !== UNASSIGNED_TASK,
+  }).data?.report_platform;
+
   const exportFindings = useMutation({
     mutationFn: () =>
       api.exportFindings({
@@ -979,7 +988,7 @@ export default function FindingsPage() {
                 </Select>
               </div>
             )}
-            <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
+            <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened", platformDefault: exportTaskPlatform })}>
               <DownloadIcon /> {t("Export")}
             </Button>
           </div>

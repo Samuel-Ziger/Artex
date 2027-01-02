@@ -548,6 +548,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     scope_targets  JSONB NOT NULL DEFAULT '[]'::jsonb,
     excluded_targets JSONB NOT NULL DEFAULT '[]'::jsonb,
     scope_restrictions TEXT NOT NULL DEFAULT '',
+    report_platform TEXT NOT NULL DEFAULT '',
     exploration_id BIGINT NOT NULL UNIQUE
                      REFERENCES explorations(id) ON DELETE RESTRICT,
     status         TEXT NOT NULL DEFAULT 'created'
@@ -609,6 +610,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completion_mode TEXT NOT NULL DEFAULT
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_targets JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS excluded_targets JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_restrictions TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS report_platform TEXT NOT NULL DEFAULT '';
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
 -- task creation order. queue_mode distinguishes first bootstrap from resuming an
 -- exploration that already owns goals/history.

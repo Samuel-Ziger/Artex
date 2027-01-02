@@ -517,6 +517,8 @@ export const api = {
     }[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    reportPlatform?: string; // bug-bounty report platform (hackerone/bugcrowd/intigriti); default export format for this task. "" = generic
+    scopeIncludeSubdomains?: boolean; // widen apex scope targets to *.apex (include subdomains/APIs); omitted/false = exact host only
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -545,6 +547,8 @@ export const api = {
       test_accounts: input.testAccounts ?? [],
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
+      report_platform: input.reportPlatform, // undefined is dropped by JSON.stringify; backend defaults to generic
+      scope_include_subdomains: input.scopeIncludeSubdomains, // undefined is dropped; backend keeps exact hosts
     }),
   // importProgram parses a pasted program brief into task fields for review. It
   // creates no task; the operator confirms the pre-filled form afterwards. Go
