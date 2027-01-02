@@ -430,6 +430,10 @@ func (s *Server) scheduleFollowOnSpecialist(source db.TaskSpecialistDispatch, fa
 		if details["rota_atual_observada"] == true {
 			key, signal = "js_apis", fmt.Sprintf("Verifique rota atual associada ao diff histórico #%d: %s", source.ID, result.Hypothesis)
 		}
+	case "deteccao_sistemas_legados":
+		if details["host_legado"] == true || details["rota_atual_observada"] == true {
+			key, signal = "js_apis", fmt.Sprintf("Mapeie e teste o host legado priorizado no despacho #%d: %s", source.ID, result.Hypothesis)
+		}
 	case "js_apis":
 		if details["flow_observado"] == true && details["flow_id"] != "" {
 			key, signal = "logica_negocio", fmt.Sprintf("Modele o fluxo observado por JS/API no despacho #%d: %s", source.ID, result.Hypothesis)
@@ -475,7 +479,7 @@ func (s *Server) seedTaskSpecialistTools() {
 	for _, spec := range db.TaskSpecialists {
 		keys = append(keys, spec.Key)
 	}
-	accountAgents := []string{"js_apis", "validador_independente", "logica_negocio", "owasp_a01", "owasp_a07", "upload_processamento", "websocket_sse", "webhooks_integracoes", "cache_cdn", "concorrencia_idempotencia", "firebase_baas", "cloud_iam", "mobile_api", "ad_privilegios", "supabase", "oracle", "dotnet", "aws", "sqli", "path_traversal", "rce"}
+	accountAgents := []string{"js_apis", "validador_independente", "logica_negocio", "owasp_a01", "owasp_a07", "upload_processamento", "websocket_sse", "webhooks_integracoes", "cache_cdn", "concorrencia_idempotencia", "firebase_baas", "cloud_iam", "mobile_api", "ad_privilegios", "supabase", "oracle", "dotnet", "aws", "sqli", "path_traversal", "rce", "deteccao_sistemas_legados"}
 	oastAgents := []string{"js_apis", "validador_independente", "owasp_a01", "owasp_a05", "owasp_a10", "webhooks_integracoes", "firebase_baas", "supabase", "sqli", "path_traversal", "rce"}
 	coverageAgents := append([]string(nil), accountAgents...)
 	coverageAgents = append(coverageAgents, "diff_historico_js", "owasp_a02", "owasp_a03", "owasp_a04", "owasp_a05", "owasp_a08", "owasp_a09", "owasp_a10", "dns_takeover", "redes")
@@ -567,6 +571,13 @@ ON CONFLICT DO NOTHING`); err != nil {
 			log.Printf("[specialists] vincular inteligência de versões ao A03: %v", err)
 		} else {
 			_ = s.m.PG().SetSetting("specialist_a03_version_reads_v1", "done")
+		}
+	}
+	if v, _, _ := s.m.PG().GetSetting("deteccao_legados_tools_v1"); v != "done" {
+		if err := s.m.PG().AddAgentToToolBinding("deteccao_sistemas_legados", []string{"get_task_specialist_context", "record_task_specialist_result", "task_account_http", "get_task_account_traces", "record_behavior_coverage"}); err != nil {
+			log.Printf("[specialists] vincular ferramentas ao detector de legados: %v", err)
+		} else {
+			_ = s.m.PG().SetSetting("deteccao_legados_tools_v1", "done")
 		}
 	}
 }

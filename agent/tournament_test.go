@@ -88,7 +88,7 @@ func TestPlannerSeesBranches(t *testing.T) {
 	if lost["branch_winner_id"] != float64(9) || !strings.Contains(lost["branch_note"].(string), "decided") {
 		t.Errorf("decided branch = %v", lost)
 	}
-	if plain := row("planner", `{"summary":"o","branch":"B"}`); len(plain) != 3 {
+	if plain := row("planner", `{"summary":"o","branch":"B"}`); len(plain) != 4 {
 		t.Errorf("intent of the planner = %v", plain)
 	}
 

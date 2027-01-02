@@ -227,6 +227,54 @@ func TestScanIngestJSONFormats(t *testing.T) {
 	}
 }
 
+// subfinder-txt ingests one bare host per line, dropping duplicates; dnsx-jsonl
+// ingests the resolved name plus an ip asset per A/AAAA address and keeps the
+// CNAME only in the fact detail, never as an asset (it may be out of scope).
+func TestScanIngestReconFormats(t *testing.T) {
+	sub := parseScan(t, "subfinder-txt", "www.example.com\napi.example.com\nwww.example.com\n10.0.0.5\n")
+	if got := fmt.Sprint([]int{sub.Events, len(sub.hosts), len(sub.urls), sub.Skipped, len(sub.Facts), len(sub.Assets)}); got != "[3 3 0 0 3 3]" {
+		t.Fatalf("subfinder events,hosts,urls,skipped,facts,assets = %s, want [3 3 0 0 3 3]", got)
+	}
+	if sub.Assets[0].Type != "subdomain" || sub.Assets[0].Domain != "www.example.com" {
+		t.Fatalf("subfinder first asset %+v, want subdomain www.example.com", sub.Assets[0])
+	}
+	if sub.Assets[2].Type != "ip" || sub.Assets[2].IP != "10.0.0.5" {
+		t.Fatalf("subfinder ip asset %+v, want ip 10.0.0.5", sub.Assets[2])
+	}
+	checkScanFacts(t, sub)
+
+	dns := parseScan(t, "dnsx-jsonl", `{"host":"www.example.com","a":["10.0.0.5","10.0.0.6"],"status_code":"NOERROR"}
+{"host":"api.example.com","cname":["cdn.vendor.net"],"status_code":"NOERROR"}
+{"host":"www.example.com","a":["10.0.0.5"],"status_code":"NOERROR"}
+not json
+`)
+	if got := fmt.Sprint([]int{dns.Events, len(dns.hosts), len(dns.urls), dns.Skipped, len(dns.Facts), len(dns.Assets)}); got != "[3 2 0 1 3 4]" {
+		t.Fatalf("dnsx events,hosts,urls,skipped,facts,assets = %s, want [3 2 0 1 3 4]", got)
+	}
+	var ips, subs int
+	for _, a := range dns.Assets {
+		switch a.Type {
+		case "ip":
+			ips++
+		case "subdomain":
+			subs++
+			if a.Domain == "cdn.vendor.net" {
+				t.Fatal("dnsx turned a CNAME target into a subdomain asset")
+			}
+		}
+	}
+	if subs != 2 || ips != 2 {
+		t.Fatalf("dnsx assets: %d subdomain, %d ip, want 2 and 2", subs, ips)
+	}
+	if d, _ := strconv.Unquote(dns.Facts[1].Detail); !strings.Contains(d, "cdn.vendor.net") {
+		t.Fatalf("dnsx fact lost the CNAME in its detail: %s", d)
+	}
+	if strings.Contains(dns.Facts[0].Summary, "NOERROR") {
+		t.Fatalf("dnsx summary leaked the raw status_code: %q", dns.Facts[0].Summary)
+	}
+	checkScanFacts(t, dns)
+}
+
 // ffuf cut short keeps the results read before the cut; a file that is not
 // JSON is refused.
 func TestScanIngestFfufTruncated(t *testing.T) {

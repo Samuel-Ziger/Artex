@@ -36,14 +36,14 @@ const scanMaxItems = 50000
 type scanIngest struct {
 	Events, Ports, Skipped, Oversized, OverCap int
 	Truncated                                  bool
-	hosts, urls                                map[string]bool
+	hosts, urls, seenIPs                       map[string]bool
 	Assets                                     []assetInputItem
 	Facts                                      []factItem
 	Notable                                    map[string][]string
 }
 
 func newScanIngest() *scanIngest {
-	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, Notable: map[string][]string{}}
+	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, seenIPs: map[string]bool{}, Notable: map[string][]string{}}
 }
 
 func (s *scanIngest) note(kind, item string) {
@@ -665,6 +665,91 @@ func (s *scanIngest) addHttpx(line []byte) {
 	s.fact(summary,
 		map[string]any{"title": r.Title, "tech": r.Tech, "webserver": r.Webserver, "content_length": r.ContentLength,
 			"host": stripUserinfo(r.Host), "ip": item.IP, "tls": r.TLS})
+}
+
+// ---- subfinder -o (one host per line) ----
+
+// addSubfinder records one enumerated subdomain as an in-scope subdomain asset
+// (the asset gate drops out-of-scope names) and one fact. The line is a bare
+// host, not JSON. No finding: an enumerated name is unverified until it is
+// resolved and probed.
+func (s *scanIngest) addSubfinder(line []byte) {
+	if s.full() {
+		return
+	}
+	host := scanHostOf(string(line))
+	if host == "" {
+		s.Skipped++
+		return
+	}
+	if s.hosts[host] {
+		return // the same name repeated in the file adds nothing
+	}
+	s.hosts[host] = true
+	s.Events++
+	if net.ParseIP(host) != nil {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: host})
+	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: host})
+	}
+	s.note("hosts", host)
+	s.fact("subfinder: enumerated subdomain "+host+"; unverified until resolved and probed",
+		map[string]any{"host": host})
+}
+
+// ---- dnsx -json ----
+
+type dnsxResult struct {
+	Host       string   `json:"host"`
+	A          []string `json:"a"`
+	AAAA       []string `json:"aaaa"`
+	CNAME      []string `json:"cname"`
+	StatusCode string   `json:"status_code"`
+}
+
+// addDnsx records a resolved DNS name as a subdomain asset and an ip asset per
+// distinct A/AAAA address, plus one fact. A record that resolved to no address
+// or CNAME yields only a fact, never an asset. The CNAME targets and the raw
+// status_code are untrusted scanner text: they stay only in the quoted fact
+// detail (like nmap's raw reasons), never in the planner-visible summary, which
+// stays typed (host plus address count). No finding.
+func (s *scanIngest) addDnsx(line []byte) {
+	if s.full() {
+		return
+	}
+	var r dnsxResult
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	host := scanHostOf(r.Host)
+	if host == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	resolved := len(r.A) > 0 || len(r.AAAA) > 0 || len(r.CNAME) > 0
+	if resolved && !s.hosts[host] && net.ParseIP(host) == nil {
+		s.hosts[host] = true
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: host})
+	}
+	addrs := 0
+	for _, raw := range append(append([]string{}, r.A...), r.AAAA...) {
+		ip := net.ParseIP(strings.TrimSpace(raw))
+		if ip == nil {
+			continue
+		}
+		addrs++
+		addr := ip.String()
+		if s.seenIPs[addr] {
+			continue // a shared/CDN IP already recorded: no duplicate asset against the cap
+		}
+		s.seenIPs[addr] = true
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: addr})
+	}
+	s.note("hosts", host)
+	s.fact(fmt.Sprintf("dnsx: %s has %d A/AAAA record(s)", host, addrs),
+		map[string]any{"host": host, "a": r.A, "aaaa": r.AAAA, "cname": r.CNAME, "status": r.StatusCode})
 }
 
 // ---- ffuf -of json ----

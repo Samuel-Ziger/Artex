@@ -103,7 +103,7 @@ func (d *DB) RequireIndependentSpecialistValidation(taskID, intentID int64) erro
   SELECT d.id,r.node_id FROM task_specialist_dispatches d
   JOIN task_specialist_results r ON r.dispatch_id=d.id
   JOIN tasks t ON t.id=d.task_id
-  WHERE d.task_id=$1 AND d.agent_key NOT IN ('validador_independente','pesquisa_interna','steroids','diff_historico_js','negocio_publico','governanca','revisor_gravidade','cvss')
+  WHERE d.task_id=$1 AND d.agent_key NOT IN ('validador_independente','pesquisa_interna','steroids','diff_historico_js','negocio_publico','governanca','revisor_gravidade','cvss','deteccao_sistemas_legados')
     AND r.result->>'status'='confirmado'
     AND (d.intent_id IN (SELECT id FROM upstream)
       OR r.node_id IN (SELECT id FROM upstream)
