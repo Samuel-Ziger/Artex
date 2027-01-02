@@ -141,6 +141,7 @@ import type {
   TaskLLMResolutions,
   TaskNode,
   TaskScopeRow,
+  TaskDispatchDecision,
   TaskSpecialistDispatch,
   TaskTemplate,
   TokenTotal,
@@ -613,6 +614,8 @@ export const api = {
   finishTask: (id: string) => post<{ id: string; status: string }>(`/tasks/${id}/finish`),
   taskSpecialistDispatches: (id: string) =>
     get<{ items: TaskSpecialistDispatch[] }>(`/tasks/${id}/specialists`).then((r) => arr(r.items)),
+  dispatchDecisions: (id: string) =>
+    get<{ items: TaskDispatchDecision[] }>(`/tasks/${id}/dispatch-decisions`).then((r) => arr(r.items)),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),

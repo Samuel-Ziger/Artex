@@ -1332,6 +1332,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
 	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
 	s.handle(mux, "GET /api/tasks/{id}/specialists", perm.Authenticated, s.listTaskSpecialistDispatches)
+	s.handle(mux, "GET /api/tasks/{id}/dispatch-decisions", perm.Authenticated, s.listTaskDispatchDecisions)
 	s.handle(mux, "GET /api/tasks/{id}/assets/{assetID}/version-intelligence", perm.Authenticated, s.taskAssetVersionIntelligence)
 	s.handle(mux, "POST /api/tasks/{id}/finish", perm.Authenticated, s.finishTaskManually)
 

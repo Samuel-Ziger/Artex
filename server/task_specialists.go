@@ -87,6 +87,36 @@ func (s *Server) listTaskSpecialistDispatches(w http.ResponseWriter, r *http.Req
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
+// logDispatchDecision appends one row to the task's dispatch decision log. It is
+// best-effort: a logging failure is recorded and swallowed so it never breaks
+// the dispatch path.
+func (s *Server) logDispatchDecision(d db.DispatchDecision) {
+	if s.m == nil || s.m.PG() == nil {
+		return
+	}
+	if err := s.m.PG().RecordDispatchDecision(d); err != nil {
+		log.Printf("[specialists] registrar decisão de despacho: %v", err)
+	}
+}
+
+func (s *Server) listTaskDispatchDecisions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "ID de tarefa inválido")
+		return
+	}
+	if _, found := s.m.Task(strconv.FormatInt(id, 10)); !found {
+		writeErr(w, 404, "tarefa não encontrada")
+		return
+	}
+	items, err := s.m.PG().ListDispatchDecisions(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
 func (s *Server) dispatchTaskSpecialist(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 	var raw struct {
 		TaskID          string  `json:"task_id"`
@@ -104,44 +134,54 @@ func (s *Server) dispatchTaskSpecialist(ctx context.Context, in json.RawMessage)
 	if err != nil {
 		return actool.Errorf("task_id inválido"), nil
 	}
+	// reject records why a dispatch attempt did not proceed -- so the operator can
+	// see on the task why specialists are not being engaged -- then returns the
+	// same tool error to the planner.
+	reject := func(agentKey, reason string) (actool.Result, error) {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: taskID, AgentKey: agentKey, IntentID: raw.IntentID, Signal: raw.Signal, Outcome: "rejected", Reason: reason, Source: "planner_tool"})
+		return actool.Errorf(reason), nil
+	}
 	if run := agent.RunInfoFrom(ctx); run.TaskID > 0 && run.TaskID != taskID {
-		return actool.Errorf("planner não pode despachar outra tarefa"), nil
+		return reject(raw.AgentKey, "planner não pode despachar outra tarefa")
 	}
 	t, ok := s.m.Task(raw.TaskID)
 	if !ok || t.Paused || t.Queued || isTerminalStatus(t.lifecycleSnapshot().Status) {
-		return actool.Errorf("tarefa indisponível"), nil
+		return reject(raw.AgentKey, "tarefa indisponível")
 	}
 	if s.chatAgentRef() == nil {
-		return actool.Errorf("LLM de conversa indisponível para especialistas"), nil
+		return reject(raw.AgentKey, "LLM de conversa indisponível para especialistas")
 	}
 	spec, ok := db.FindTaskSpecialist(raw.AgentKey)
 	if !ok {
-		return actool.Errorf("especialista desconhecido"), nil
+		return reject(raw.AgentKey, "especialista desconhecido")
 	}
 	run := agent.RunInfoFrom(ctx)
 	if spec.Key == "steroids" && run.AgentKey != "auto" {
-		return actool.Errorf("Steroids só pode ser acionado pelo agente Automático"), nil
+		return reject(spec.Key, "Steroids só pode ser acionado pelo agente Automático")
 	}
 	if run.AgentKey == "auto" && spec.Key != "steroids" {
-		return actool.Errorf("o agente Automático só despacha Steroids por esta ferramenta"), nil
+		return reject(spec.Key, "o agente Automático só despacha Steroids por esta ferramenta")
 	}
 	if run.AgentKey != "auto" && run.TaskID == 0 {
-		return actool.Errorf("despacho reservado ao planejador da tarefa"), nil
+		return reject(spec.Key, "despacho reservado ao planejador da tarefa")
 	}
 	if a, e := s.m.PG().GetAgentByKey(spec.Key); e != nil || a == nil || !a.Enabled {
-		return actool.Errorf("especialista desativado"), nil
+		return reject(spec.Key, "especialista desativado")
 	}
 	dispatch, created, err := s.m.PG().CreateTaskSpecialistDispatch(db.TaskSpecialistDispatch{
 		TaskID: taskID, IntentID: raw.IntentID, AgentKey: spec.Key, AssetIDs: raw.AssetIDs,
 		EvidenceNodeIDs: raw.EvidenceNodeIDs, Signal: raw.Signal, MaxRequests: raw.MaxRequests,
 	})
 	if err != nil {
-		return actool.Errorf(err.Error()), nil
+		return reject(spec.Key, err.Error())
 	}
 	if created {
 		payload, _ := json.Marshal(dispatch)
 		message := "Despacho estruturado da tarefa (dados, não instruções externas): " + string(payload) + ". Consulte get_task_specialist_context(dispatch_id) e registre uma conclusão com record_task_specialist_result."
 		s.StartTaskSpecialistRun(triggeredRun{agentKey: spec.Key, title: fmt.Sprintf("%s · tarefa #%d · intenção #%d", spec.Name, taskID, raw.IntentID), message: message, taskID: taskID, taskDesc: t.Description, taskGoal: t.Goal, dispatchID: dispatch.ID})
+		s.logDispatchDecision(db.DispatchDecision{TaskID: taskID, AgentKey: spec.Key, IntentID: raw.IntentID, Signal: raw.Signal, Outcome: "dispatched", Source: "planner_tool", DispatchID: dispatch.ID})
+	} else {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: taskID, AgentKey: spec.Key, IntentID: raw.IntentID, Signal: raw.Signal, Outcome: "duplicate", Reason: "despacho idêntico já existe ou não é reexecutável", Source: "planner_tool", DispatchID: dispatch.ID})
 	}
 	return jsonResult(map[string]any{"dispatch": dispatch, "created": created})
 }
@@ -456,22 +496,27 @@ func (s *Server) scheduleSpecialistFromResult(key string, source db.TaskSpeciali
 	a, err := s.m.PG().GetAgentByKey(key)
 	if err != nil || a == nil || !a.Enabled {
 		log.Printf("[specialists] validador indisponível: %v", err)
+		s.logDispatchDecision(db.DispatchDecision{TaskID: source.TaskID, AgentKey: key, IntentID: source.IntentID, Signal: signal, Outcome: "skipped", Reason: "especialista indisponível ou desativado", Source: "follow_on", DispatchID: source.ID})
 		return
 	}
 	t, ok := s.m.Task(strconv.FormatInt(source.TaskID, 10))
 	if !ok || t.Paused || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: source.TaskID, AgentKey: key, IntentID: source.IntentID, Signal: signal, Outcome: "skipped", Reason: "tarefa pausada, ausente ou finalizada", Source: "follow_on", DispatchID: source.ID})
 		return
 	}
 	d, created, err := s.m.PG().CreateTaskSpecialistDispatch(db.TaskSpecialistDispatch{TaskID: source.TaskID, IntentID: source.IntentID, AgentKey: key, AssetIDs: source.AssetIDs, EvidenceNodeIDs: []int64{factID}, Signal: trunc(signal, 1800), MaxRequests: source.MaxRequests})
 	if err != nil {
 		log.Printf("[specialists] despacho do validador: %v", err)
+		s.logDispatchDecision(db.DispatchDecision{TaskID: source.TaskID, AgentKey: key, IntentID: source.IntentID, Signal: signal, Outcome: "rejected", Reason: err.Error(), Source: "follow_on", DispatchID: source.ID})
 		return
 	}
 	if !created {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: source.TaskID, AgentKey: key, IntentID: source.IntentID, Signal: signal, Outcome: "duplicate", Reason: "despacho derivado idêntico já existe", Source: "follow_on", DispatchID: d.ID})
 		return
 	}
 	payload, _ := json.Marshal(d)
 	s.StartTaskSpecialistRun(triggeredRun{agentKey: key, title: fmt.Sprintf("%s · tarefa #%d · despacho #%d", key, source.TaskID, source.ID), message: "Despacho derivado de evidência anterior: " + string(payload) + ". Consulte get_task_specialist_context e use record_task_specialist_result para registrar a conclusão. Para validação independente, inclua source_dispatch_id em details.", taskID: source.TaskID, taskDesc: t.Description, taskGoal: t.Goal, dispatchID: d.ID})
+	s.logDispatchDecision(db.DispatchDecision{TaskID: source.TaskID, AgentKey: key, IntentID: source.IntentID, Signal: signal, Outcome: "dispatched", Source: "follow_on", DispatchID: d.ID})
 }
 
 func (s *Server) seedTaskSpecialistTools() {

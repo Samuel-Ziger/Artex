@@ -150,6 +150,15 @@ func (s *Server) trafficGraphNudge(w http.ResponseWriter, r *http.Request) {
 	specs := suggestSpecialists(sig)
 	hint := composeNodeHint(sig, specs)
 	t.NotifyHint("operator", []string{hint})
+	// Record the nudge in the dispatch decision log: an operator hint wakes the
+	// planner but does not itself dispatch, so each suggested specialist is logged
+	// as "suggested" (not dispatched) with its routing reason.
+	if len(specs) == 0 {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: taskID, Signal: hint, Outcome: "suggested", Reason: "cutucão do operador na rota; nenhum especialista sugerido", Source: "nudge"})
+	}
+	for _, sp := range specs {
+		s.logDispatchDecision(db.DispatchDecision{TaskID: taskID, AgentKey: sp.Key, Signal: hint, Outcome: "suggested", Reason: "cutucão do operador: hint enviado ao planner, sem despacho automático — " + sp.Reason, Source: "nudge"})
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok":          true,
 		"node_id":     node,

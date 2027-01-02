@@ -1641,6 +1641,19 @@ export interface TaskSpecialistDispatch {
   conversation_id?: number;
 }
 
+export interface TaskDispatchDecision {
+  decision_id: number;
+  task_id: number;
+  agent_key: string;
+  intent_id: number;
+  signal: string;
+  outcome: string;
+  reason: string;
+  source: string;
+  dispatch_id: number;
+  created_at: string;
+}
+
 // ---- MCP ----
 export interface MCPServer {
   id: number;

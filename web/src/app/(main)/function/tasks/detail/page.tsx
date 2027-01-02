@@ -59,6 +59,7 @@ import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
 import { CredentialsTab } from "./_tabs/credentials-tab";
+import { DispatchDecisionsTab } from "./_tabs/dispatch-decisions-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
@@ -80,6 +81,7 @@ const TABS = [
   { value: "coverage", label: t("Asset coverage") },
   { value: "intercept", label: t("Interception approval") },
   { value: "report", label: t("Report") },
+  { value: "dispatches", label: "Decisões de despacho" },
 ];
 
 function taskProfileIDs(task: Task): string[] {
@@ -623,6 +625,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="report" className="mt-0">
           <ReportTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="dispatches" className="mt-0">
+          <DispatchDecisionsTab taskId={id} />
         </TabsContent>
       </div>
     </Tabs>
