@@ -1288,6 +1288,15 @@ export default function FindingsPage() {
                 <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-json" value="json" /> JSON (.json)
                 </label>
+                <label htmlFor="export-format-hackerone" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-hackerone" value="hackerone" /> HackerOne (.md)
+                </label>
+                <label htmlFor="export-format-bugcrowd" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-bugcrowd" value="bugcrowd" /> Bugcrowd (.md)
+                </label>
+                <label htmlFor="export-format-intigriti" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-intigriti" value="intigriti" /> Intigriti (.md)
+                </label>
               </RadioGroup>
             </div>
           </div>

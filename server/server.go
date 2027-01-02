@@ -3672,7 +3672,8 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //
 //	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
 //	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
-//	          | csv | json
+//	          | csv | json | hackerone | bugcrowd | intigriti (platform-shaped .md;
+//	          these suppress triaged non-issues unless suppress_fp=false)
 //	ids     = comma-separated finding ids (required when scope=selected)
 //	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
@@ -3771,6 +3772,14 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
+	case "hackerone", "bugcrowd", "intigriti":
+		// Platform-shaped Markdown: one section per finding, ready to paste into the
+		// platform's submission form. Triaged non-issues are suppressed by default
+		// (you do not submit those); pass suppress_fp=false to include them.
+		platform, _ := report.ParsePlatform(format)
+		suppressFP := q.Get("suppress_fp") != "false"
+		setDownload("text/markdown; charset=utf-8", "findings-"+format+"-"+stamp+".md")
+		_, _ = w.Write([]byte(report.PlatformFindingsMarkdown(fs, platform, suppressFP, now)))
 	case "pdf":
 		if !report.TypstAvailable() {
 			writeErr(w, 501, "typst is not installed on this server; install it with: cargo install typst-cli")
