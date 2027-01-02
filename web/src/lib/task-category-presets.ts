@@ -1,6 +1,10 @@
+import type { TaskMode } from "@/lib/types";
+
 export interface TaskCategoryPreset {
   description: string;
   goal: string;
+  /** Default execution mode applied when this category is selected; omit to leave the form's current mode untouched. */
+  taskMode?: TaskMode;
 }
 
 const bugBounty: TaskCategoryPreset = {
@@ -14,6 +18,9 @@ Método de trabalho:
 5. Para cada achado, guarde as requisições e respostas relevantes, evidências reproduzíveis, impacto demonstrado, condições necessárias e uma validação independente. Elimine duplicatas por causa raiz. Registre hipóteses inconclusivas separadamente.
 6. Atualize o grafo e o planejador com fatos e próximos passos. Termine com cobertura do escopo, achados confirmados, tentativas inconclusivas e recomendações de verificação.`,
   goal: `Encontrar e validar o máximo de vulnerabilidades distintas e relevantes nos alvos autorizados, com impacto comprovado e evidência reproduzível. Para cada achado confirmado, entregar ativo, pré-condições, sequência mínima de reprodução, comportamento esperado e observado, impacto, referências de evidência e confiança. Manter hipóteses sem prova fora dos achados confirmados e apontar o que não pôde ser testado.`,
+  // Bug bounty defaults to coverage mode: exhaust the surface x risk frontier across the
+  // program's scope rather than stopping at the first proven goals.
+  taskMode: "coverage",
 };
 
 const pentest: TaskCategoryPreset = {

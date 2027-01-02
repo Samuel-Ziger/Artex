@@ -168,6 +168,12 @@ export function createTaskSheetReducer(
           description: action.preset.description,
           goal: action.preset.goal,
           selectedTemplateID: null,
+          // A category may carry a default execution mode (bug bounty -> coverage).
+          // Mirror the formFieldChanged rule: coverage mode requires coverageEnabled on.
+          ...(action.preset.taskMode && {
+            taskMode: action.preset.taskMode,
+            coverageEnabled: action.preset.taskMode === "coverage" || state.form.coverageEnabled,
+          }),
         }),
       });
     case "templateApplied":

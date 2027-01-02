@@ -80,3 +80,18 @@ test("selecting Bug Bounty or Pentest replaces stale description and goal immedi
   assert.equal(switched.form.description, pentest.description);
   assert.equal(switched.form.goal, pentest.goal);
 });
+
+test("selecting Bug Bounty defaults the task to coverage mode with coverage enabled; Pentest stays goal", () => {
+  const bugBounty = taskCategoryPreset("Bug Bounty");
+  const pentest = taskCategoryPreset("Pentest");
+  assert.ok(bugBounty);
+  assert.ok(pentest);
+
+  const bb = reduce([{ type: "categorySelected", categoryID: 4, preset: bugBounty }]);
+  assert.equal(bb.form.taskMode, "coverage");
+  assert.equal(bb.form.coverageEnabled, true);
+
+  // Pentest carries no default mode, so the form keeps its current (goal) mode.
+  const pt = reduce([{ type: "categorySelected", categoryID: 5, preset: pentest }]);
+  assert.equal(pt.form.taskMode, "goal");
+});
